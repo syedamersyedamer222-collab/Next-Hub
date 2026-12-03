@@ -28,6 +28,13 @@ local CONFIG = {
     DEBUG = true,                -- print what the script finds in the console (F9)
     DUMP_UNKNOWN = true,         -- copy a fruit's structure to the clipboard when it can't be named
 
+    -- Keeping your settings when you server hop
+    SAVE_SETTINGS = true,        -- save toggles and settings to a file, and load them again next time
+    RELOAD_ON_TELEPORT = true,   -- re-run this script by itself after a server hop (needs RELOAD_URL below)
+    RELOAD_URL = "",             -- your raw Pastebin link. Also settable in the hub (Settings > Saving).
+                                 -- Leave empty if you use your executor's autoexecute instead.
+    AUTO_COLLECT = false,        -- Auto Collect starts on or off (this one is saved automatically)
+
     -- Toggles (the panel buttons flip these while the script runs)
     ESP_ENABLED = true,          -- show the fruit labels
     SHOW_PICTURE = true,         -- fruit picture on the label
@@ -392,6 +399,11 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 
 local parentGui = (gethui and gethui()) or game:GetService("CoreGui")
 
+-- Only one copy runs at a time: if the script is executed again (autoexecute + reload link, or a
+-- second manual run), the old copy is shut down first so there are no double windows or labels.
+local env = (getgenv and getgenv()) or _G
+if env.NextHubUnload then pcall(env.NextHubUnload) end
+
 local function log(...)
     if CONFIG.DEBUG then print("[NextHub]", ...) end
 end
@@ -489,6 +501,128 @@ local function tween(inst, props, time, style)
     t:Play()
     return t
 end
+
+-- Saved settings: toggles and numbers are written to a small file and read back on the next run,
+-- so a server hop (or a re-execute) keeps everything as you left it.
+local HttpService = game:GetService("HttpService")
+local Settings = {}
+local canSaveFile = (writefile ~= nil) and (readfile ~= nil) and (isfile ~= nil)
+
+local function settingsPath()
+    return CONFIG.FOLDER .. "/settings.json"
+end
+
+-- Everything that gets saved, in one place. To save another setting, add it here and in applySettings.
+local function snapshot()
+    return {
+        ESP_ENABLED = CONFIG.ESP_ENABLED,
+        SHOW_PICTURE = CONFIG.SHOW_PICTURE,
+        SHOW_ISLAND = CONFIG.SHOW_ISLAND,
+        SHOW_DISTANCE = CONFIG.SHOW_DISTANCE,
+        AUTO_COLLECT = CONFIG.AUTO_COLLECT,
+        AUTO_ONLY_GOOD = CONFIG.AUTO_ONLY_GOOD,
+        AUTO_RESPECT_FILTER = CONFIG.AUTO_RESPECT_FILTER,
+        TWEEN_SPEED = CONFIG.TWEEN_SPEED,
+        WARP_MIN_DISTANCE = CONFIG.WARP_MIN_DISTANCE,
+        DISTANCE_UNIT = CONFIG.DISTANCE_UNIT,
+        MAX_RENDER_DISTANCE = CONFIG.MAX_RENDER_DISTANCE,
+        NAME_SIZE = CONFIG.TEXT.NAME_SIZE,
+        INFO_SIZE = CONFIG.TEXT.INFO_SIZE,
+        DEBUG = CONFIG.DEBUG,
+        DUMP_UNKNOWN = CONFIG.DUMP_UNKNOWN,
+        RELOAD_ON_TELEPORT = CONFIG.RELOAD_ON_TELEPORT,
+        RELOAD_URL = CONFIG.RELOAD_URL,
+        TIERS = {
+            Mythical = CONFIG.SHOW_TIERS.Mythical ~= false,
+            Legendary = CONFIG.SHOW_TIERS.Legendary ~= false,
+            Other = CONFIG.SHOW_TIERS.Other ~= false,
+            Unknown = CONFIG.SHOW_TIERS.Unknown ~= false,
+        },
+    }
+end
+
+-- Reads a saved table back into CONFIG. Every value is checked first, so a damaged file can't break anything.
+local function applySettings(t)
+    if type(t) ~= "table" then return end
+    local function bool(key, set) if type(t[key]) == "boolean" then set(t[key]) end end
+    local function num(key, min, max, set)
+        if type(t[key]) == "number" then set(math.clamp(t[key], min, max)) end
+    end
+    bool("ESP_ENABLED", function(v) CONFIG.ESP_ENABLED = v end)
+    bool("SHOW_PICTURE", function(v) CONFIG.SHOW_PICTURE = v end)
+    bool("SHOW_ISLAND", function(v) CONFIG.SHOW_ISLAND = v end)
+    bool("SHOW_DISTANCE", function(v) CONFIG.SHOW_DISTANCE = v end)
+    bool("AUTO_COLLECT", function(v) CONFIG.AUTO_COLLECT = v end)
+    bool("AUTO_ONLY_GOOD", function(v) CONFIG.AUTO_ONLY_GOOD = v end)
+    bool("AUTO_RESPECT_FILTER", function(v) CONFIG.AUTO_RESPECT_FILTER = v end)
+    bool("DEBUG", function(v) CONFIG.DEBUG = v end)
+    bool("DUMP_UNKNOWN", function(v) CONFIG.DUMP_UNKNOWN = v end)
+    bool("RELOAD_ON_TELEPORT", function(v) CONFIG.RELOAD_ON_TELEPORT = v end)
+    num("TWEEN_SPEED", 100, 500, function(v) CONFIG.TWEEN_SPEED = v end)
+    num("WARP_MIN_DISTANCE", 0, 3000, function(v) CONFIG.WARP_MIN_DISTANCE = v end)
+    num("MAX_RENDER_DISTANCE", 500, 20000, function(v) CONFIG.MAX_RENDER_DISTANCE = v end)
+    num("NAME_SIZE", 10, 28, function(v) CONFIG.TEXT.NAME_SIZE = v end)
+    num("INFO_SIZE", 9, 24, function(v) CONFIG.TEXT.INFO_SIZE = v end)
+    if t.DISTANCE_UNIT == "studs" or t.DISTANCE_UNIT == "meters" then CONFIG.DISTANCE_UNIT = t.DISTANCE_UNIT end
+    if type(t.RELOAD_URL) == "string" and #t.RELOAD_URL < 400 then CONFIG.RELOAD_URL = t.RELOAD_URL end
+    if type(t.TIERS) == "table" then
+        for tier in pairs(CONFIG.SHOW_TIERS) do
+            if type(t.TIERS[tier]) == "boolean" then CONFIG.SHOW_TIERS[tier] = t.TIERS[tier] end
+        end
+    end
+end
+
+function Settings.load()
+    if not CONFIG.SAVE_SETTINGS or not canSaveFile then return end
+    local ok, data = pcall(function()
+        if isfile(settingsPath()) then return HttpService:JSONDecode(readfile(settingsPath())) end
+    end)
+    if ok and data then
+        applySettings(data)
+        log("Saved settings loaded.")
+    end
+end
+
+-- write the file right now
+function Settings.flush()
+    if not CONFIG.SAVE_SETTINGS or not canSaveFile then return end
+    pcall(function()
+        if makefolder and isfolder and not isfolder(CONFIG.FOLDER) then makefolder(CONFIG.FOLDER) end
+        writefile(settingsPath(), HttpService:JSONEncode(snapshot()))
+    end)
+end
+
+-- called after every change; waits half a second so quick taps (like + + +) become one write
+local saveQueued = false
+function Settings.save()
+    if not CONFIG.SAVE_SETTINGS or not canSaveFile or saveQueued then return end
+    saveQueued = true
+    task.delay(0.5, function()
+        saveQueued = false
+        Settings.flush()
+    end)
+end
+
+function Settings.reset()
+    pcall(function()
+        if delfile and isfile(settingsPath()) then delfile(settingsPath()) end
+    end)
+end
+
+-- Re-run this script after a server hop. Queued once per session; the next server queues it again.
+local reloadQueued = false
+local function queueReload()
+    if reloadQueued or not CONFIG.RELOAD_ON_TELEPORT or CONFIG.RELOAD_URL == "" then return end
+    local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+    if not q then return end
+    local ok = pcall(q, ("loadstring(game:HttpGet(%q))()"):format(CONFIG.RELOAD_URL))
+    if ok then
+        reloadQueued = true
+        log("Will reload after the next server hop.")
+    end
+end
+
+Settings.load() -- applied now, before anything below reads CONFIG
 
 --------------------------------------------------------------------------------
 -- SECTION 4: ASSETS  (everything here loads in the background; nothing blocks the UI)
@@ -1269,9 +1403,17 @@ local function startTween(forced)
     bv.Velocity = Vector3.zero
     bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
     bv.Parent = hrp
+    -- noclip: the character's parts are listed once, new parts are added by event
+    local charParts = {}
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then charParts[#charParts + 1] = p end
+    end
+    Conns.add("tween", char.DescendantAdded:Connect(function(p)
+        if p:IsA("BasePart") then charParts[#charParts + 1] = p end
+    end))
     Conns.add("tween", RunService.Stepped:Connect(function()
-        for _, p in ipairs(char:GetDescendants()) do
-            if p:IsA("BasePart") then p.CanCollide = false end
+        for _, p in ipairs(charParts) do
+            if p.Parent then p.CanCollide = false end
         end
     end))
 
@@ -1448,7 +1590,7 @@ local function warpToIsland(island)
 end
 
 -- ---------- Auto Collect ----------
-local autoOn = false
+local autoOn = CONFIG.AUTO_COLLECT == true   -- restored from the saved settings
 local autoRunning = false
 local attempted = {}
 
@@ -1491,6 +1633,7 @@ end
 local hubGui -- the ScreenGui, kept so Close can remove it
 
 local function unloadAll()
+    Settings.flush()
     running = false
     autoOn = false
     stopTween()
@@ -1500,8 +1643,10 @@ local function unloadAll()
         hubGui:Destroy()
         hubGui = nil
     end
+    if env.NextHubUnload == unloadAll then env.NextHubUnload = nil end
     log("Unloaded.")
 end
+env.NextHubUnload = unloadAll
 
 local function corner(inst, r)
     local c = Instance.new("UICorner")
@@ -1906,7 +2051,7 @@ local function buildHub()
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             dragging, dragStart, startPos = true, input.Position, win.Position
-            bind(input.Changed, function()
+            input.Changed:Connect(function() -- tied to this input object, freed with it
                 if input.UserInputState == Enum.UserInputState.End then dragging = false end
             end)
         end
@@ -2009,6 +2154,7 @@ local function buildHub()
         bind(sw.MouseButton1Click, function()
             set(not get())
             paint(true)
+            Settings.save()
         end)
         return row, descLabel
     end
@@ -2047,6 +2193,7 @@ local function buildHub()
             local v = math.clamp(get() + delta, min, max)
             set(v)
             val.Text = tostring(v)
+            Settings.save()
         end
         bind(minus.MouseButton1Click, function() bump(-step) end)
         bind(plus.MouseButton1Click, function() bump(step) end)
@@ -2086,9 +2233,34 @@ local function buildHub()
             bind(b.MouseButton1Click, function()
                 set(opt)
                 paint(true)
+                Settings.save()
             end)
         end
         paint(false)
+    end
+
+    -- a row with a text box on the right (used for the reload link)
+    local function addInput(tab, icon, title, desc, get, set, placeholder)
+        local row = addRow(tab, icon, title, desc, 150)
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.fromOffset(140, 24)
+        box.AnchorPoint = Vector2.new(1, 0.5)
+        box.Position = UDim2.new(1, -10, 0.5, 0)
+        box.BackgroundColor3 = T.ICON
+        box.Text = get()
+        box.PlaceholderText = placeholder or ""
+        box.PlaceholderColor3 = T.MUTED
+        box.TextColor3 = T.TEXT
+        box.Font = Enum.Font.Gotham
+        box.TextSize = 10
+        box.ClearTextOnFocus = false
+        box.TextTruncate = Enum.TextTruncate.AtEnd
+        box.Parent = row
+        corner(box, 6)
+        bind(box.FocusLost, function()
+            set((box.Text:gsub("^%s+", ""):gsub("%s+$", "")))
+            Settings.save()
+        end)
     end
 
     local function addAction(tab, icon, title, desc, buttonText, onClick)
@@ -2154,6 +2326,7 @@ local function buildHub()
             function() return autoOn end,
             function(v)
                 autoOn = v
+                CONFIG.AUTO_COLLECT = v
                 if v then
                     attempted = {}
                     autoKick()
@@ -2199,6 +2372,32 @@ local function buildHub()
             function() return CONFIG.TEXT.INFO_SIZE end,
             function(v) CONFIG.TEXT.INFO_SIZE = v reapplyAll() end, 1, 9, 24)
 
+        addSection("Settings", "SAVING")
+        addToggle("Settings", "💾", "Keep settings between servers",
+            "Toggles and numbers are saved, so a server hop keeps them",
+            function() return CONFIG.SAVE_SETTINGS end,
+            function(v)
+                CONFIG.SAVE_SETTINGS = v
+                if v then Settings.flush() else Settings.reset() end
+            end)
+        addToggle("Settings", "🔁", "Reload after server hop",
+            "Re-runs this script by itself in the next server (needs the link below)",
+            function() return CONFIG.RELOAD_ON_TELEPORT end,
+            function(v)
+                CONFIG.RELOAD_ON_TELEPORT = v
+                if v then queueReload() end
+            end)
+        addInput("Settings", "🔗", "Reload link", "Your raw Pastebin link (skip if you use autoexecute)",
+            function() return CONFIG.RELOAD_URL end,
+            function(v)
+                CONFIG.RELOAD_URL = v
+                queueReload()
+            end, "https://pastebin.com/raw/...")
+        addAction("Settings", "🗑", "Reset saved settings",
+            "Deletes the save file; the next run starts from the defaults", "Reset", function()
+                Settings.reset()
+            end)
+
         addSection("Settings", "ADVANCED")
         addToggle("Settings", "🐞", "Debug messages", "Print what the script finds in the console",
             function() return CONFIG.DEBUG end,
@@ -2224,6 +2423,13 @@ end
 --------------------------------------------------------------------------------
 -- 1. the window appears and animates open straight away
 if CONFIG.SHOW_PANEL then buildHub() end
+
+-- before a server hop: write the settings file and queue this script for the next server
+Conns.add("core", player.OnTeleport:Connect(function()
+    Settings.flush()
+    queueReload()
+end))
+queueReload()
 
 -- 2. everything else starts on its own thread after the first frames have rendered
 task.spawn(function()

@@ -35,7 +35,7 @@ local CONFIG = {
                                  -- Leave empty if you use your executor's autoexecute instead.
     AUTO_COLLECT = false,        -- Auto Collect starts on or off (this one is saved automatically)
 
-    -- Quantum Joiner (server hopping). Roblox does not tell us a server's age or its fruits in advance,
+    -- Next Joiner (server hopping). Roblox does not tell us a server's age or its fruits in advance,
     -- so the joiner hops, checks the server when it arrives, and stops when it finds a match.
     JOIN_MODE = "off",           -- "off", "age" (find a long-running server) or "fruit" (find a server with a fruit)
     JOIN_MIN_HOURS = 4,          -- "age" mode: the server must have been running at least this many hours
@@ -43,6 +43,9 @@ local CONFIG = {
     JOIN_HOP_DELAY = 2,          -- seconds to wait before each hop (helps avoid Roblox rate limits)
     JOIN_MAX_HOPS = 200,         -- stops by itself after this many hops, so it can't hop forever
     JOIN_FRUIT_WAIT = 6,         -- "fruit" mode: seconds to look for fruits after arriving
+    JOIN_SEA = 0,                -- 0 = hop inside the Sea you are in, or 1 / 2 / 3 to hop into that Sea
+    -- A server's JobId only works together with the PlaceId of the Sea it belongs to.
+    SEA_PLACE_IDS = { [1] = 2753915549, [2] = 79091703265657, [3] = 100117331123089 },
     JOIN_HOPS = 0,               -- (used internally) hops so far
     JOIN_VISITED = {},           -- (used internally) server ids already tried
 
@@ -561,6 +564,7 @@ local function snapshot()
         JOIN_GOOD_ONLY = CONFIG.JOIN_GOOD_ONLY,
         JOIN_HOP_DELAY = CONFIG.JOIN_HOP_DELAY,
         JOIN_MAX_HOPS = CONFIG.JOIN_MAX_HOPS,
+        JOIN_SEA = CONFIG.JOIN_SEA,
         JOIN_HOPS = CONFIG.JOIN_HOPS,
         JOIN_VISITED = CONFIG.JOIN_VISITED,
         API_URL = CONFIG.API_URL,
@@ -617,6 +621,7 @@ local function applySettings(t)
     num("JOIN_HOP_DELAY", 1, 10, function(v) CONFIG.JOIN_HOP_DELAY = v end)
     num("JOIN_MAX_HOPS", 10, 500, function(v) CONFIG.JOIN_MAX_HOPS = math.floor(v) end)
     num("JOIN_HOPS", 0, 100000, function(v) CONFIG.JOIN_HOPS = math.floor(v) end)
+    num("JOIN_SEA", 0, 3, function(v) CONFIG.JOIN_SEA = math.floor(v) end)
     if t.JOIN_MODE == "off" or t.JOIN_MODE == "age" or t.JOIN_MODE == "fruit" or t.JOIN_MODE == "scan" then CONFIG.JOIN_MODE = t.JOIN_MODE end
     if type(t.JOIN_VISITED) == "table" then
         local list = {}
@@ -1685,7 +1690,7 @@ autoKick = function()
 end
 
 --------------------------------------------------------------------------------
--- SECTION 8B: QUANTUM JOINER
+-- SECTION 8B: NEXT JOINER
 --   "age"   mode: hops until a server has been running at least JOIN_MIN_HOURS
 --   "fruit" mode: hops until a server has a fruit on the map
 -- The server list comes from Roblox's public server API. It has no age or fruit information,
@@ -1694,10 +1699,44 @@ end
 --------------------------------------------------------------------------------
 local Joiner = { status = "Idle" }
 local hopping = false
+local hopToken = 0        -- identifies the current hop attempt, so timers from old attempts do nothing
+local failStreak = 0      -- teleports refused in a row (drives the cooldown)
+local cooldownUntil = 0   -- no new hop before this time
+local lastTried           -- { jobId, placeId, fromApi } of the teleport that is in flight
+
+-- "Sea 1" / "Sea 2" / "Sea 3" for a PlaceId, or nil if it isn't one of them
+local function seaName(placeId)
+    for sea, id in pairs(CONFIG.SEA_PLACE_IDS) do
+        if id == placeId then return "Sea " .. sea end
+    end
+end
+
+-- The PlaceId to use for the server list and for the teleport. Inside the same Sea that is
+-- game.PlaceId; for another Sea it is that Sea's PlaceId from CONFIG.SEA_PLACE_IDS.
+local function targetPlaceId()
+    local sea = CONFIG.JOIN_SEA
+    local id = CONFIG.SEA_PLACE_IDS[sea]
+    if sea == 0 or not id or id == game.PlaceId then return game.PlaceId end
+    return id
+end
+
+-- A real JobId looks like 8-4-4-4-12 hex characters (36 in total)
+local function validJobId(id)
+    return type(id) == "string" and #id >= 30 and #id <= 40 and id:match("^[%x%-]+$") ~= nil
+end
+
+-- After a refused teleport (full, closed or invalid server) wait a little longer each time:
+-- hop delay x2, x4, x8 ... up to 30 seconds. `minSeconds` raises the floor (Roblox flood limits).
+local function startCooldown(minSeconds)
+    failStreak = failStreak + 1
+    local wait = math.max(minSeconds or 0, math.min(30, CONFIG.JOIN_HOP_DELAY * 2 ^ failStreak))
+    cooldownUntil = tick() + wait
+    return wait
+end
 
 local function setStatus(text)
     Joiner.status = text
-    log("Joiner:", text)
+    log("Next Joiner:", text)
     if Joiner.onStatus then pcall(Joiner.onStatus, text) end
 end
 
@@ -1712,7 +1751,7 @@ end
 
 local function notify(text)
     pcall(function()
-        StarterGui:SetCore("SendNotification", { Title = CONFIG.HUB.TITLE, Text = text, Duration = 10 })
+        StarterGui:SetCore("SendNotification", { Title = "Next Joiner", Text = text, Duration = 10 })
     end)
 end
 
@@ -1753,9 +1792,9 @@ local function apiConfigured()
 end
 
 -- servers that scanner accounts have reported, best first
-local function apiServers(kind)
+local function apiServers(kind, placeId)
     local q = ("/servers?placeId=%d&kind=%s&limit=30&key=%s"):format(
-        game.PlaceId, kind, HttpService:UrlEncode(CONFIG.API_KEY))
+        placeId or game.PlaceId, kind, HttpService:UrlEncode(CONFIG.API_KEY))
     if kind == "fruit" and CONFIG.JOIN_GOOD_ONLY then q = q .. "&tier=good" end
     if kind == "age" then q = q .. "&minAge=" .. math.floor(CONFIG.JOIN_MIN_HOURS * 3600) end
     local body, code = httpGet(apiBase() .. q)
@@ -1766,8 +1805,8 @@ local function apiServers(kind)
 end
 
 -- the best listed server we haven't tried yet
-local function apiPick(kind)
-    local list, err = apiServers(kind)
+local function apiPick(kind, placeId)
+    local list, err = apiServers(kind, placeId)
     if not list then
         setStatus("Server list unavailable (" .. tostring(err) .. ")")
         return nil
@@ -1787,7 +1826,8 @@ end
 local SERVER_HOSTS = { "games.roblox.com", "games.roproxy.com" }
 
 -- Picks a random public server we haven't tried yet that still has room
-local function pickRandomServer()
+local function pickRandomServer(placeId)
+    placeId = placeId or game.PlaceId
     local tried = { [game.JobId] = true }
     for _, id in ipairs(CONFIG.JOIN_VISITED) do tried[id] = true end
 
@@ -1795,7 +1835,7 @@ local function pickRandomServer()
     for _ = 1, 3 do -- up to 3 pages of 100 servers
         local body
         for _, host in ipairs(SERVER_HOSTS) do
-            local url = ("https://%s/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(host, game.PlaceId)
+            local url = ("https://%s/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(host, placeId)
             if cursor then url = url .. "&cursor=" .. cursor end
             local b, code = httpGet(url)
             if b then body = b break end
@@ -1819,10 +1859,11 @@ local function pickRandomServer()
 end
 
 -- The server to hop to: the shared list first (when it is set up), otherwise a random one
-local function pickServer()
+local function pickServer(placeId)
+    placeId = placeId or targetPlaceId()
     local mode = CONFIG.JOIN_MODE
     if CONFIG.JOIN_USE_API and apiConfigured() and (mode == "fruit" or mode == "age") then
-        local id, what = apiPick(mode)
+        local id, what = apiPick(mode, placeId)
         if id then
             CONFIG.JOIN_FROM_API = true
             if what ~= "" then setStatus("From the list: " .. what) end
@@ -1836,12 +1877,17 @@ local function pickServer()
         setStatus("Nothing on the list, hopping at random...")
     end
     CONFIG.JOIN_FROM_API = false
-    return pickRandomServer()
+    return pickRandomServer(placeId)
 end
 
-local function teleportTo(jobId)
+-- Teleports into one specific server. `placeId` must be the Sea that server belongs to
+-- (it defaults to the Sea chosen in the hub). Returns ok, error.
+local function teleportTo(jobId, placeId)
+    placeId = placeId or targetPlaceId()
+    if type(placeId) ~= "number" then return false, "invalid PlaceId" end
+    if not validJobId(jobId) then return false, "invalid server id" end
     return pcall(function()
-        TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, player)
+        TeleportService:TeleportToPlaceInstance(placeId, jobId, player)
     end)
 end
 
@@ -1858,6 +1904,8 @@ local function finish(text, keepVisited)
     CONFIG.JOIN_FROM_API = false
     if not keepVisited then CONFIG.JOIN_VISITED = {} end
     hopping = false
+    failStreak, cooldownUntil, lastTried = 0, 0, nil
+    hopToken = hopToken + 1
     Settings.flush()
     setStatus(text)
     modeChanged()
@@ -1867,17 +1915,30 @@ function Joiner.stop(text)
     finish(text or "Stopped")
 end
 
--- one hop: pick a server, remember it, save, teleport
+-- one hop: pick a server, remember it, save, teleport (with a cooldown when Roblox refuses)
 function Joiner.hop()
     if hopping or not running or CONFIG.JOIN_MODE == "off" then return end
     if CONFIG.JOIN_MODE ~= "scan" and CONFIG.JOIN_HOPS >= CONFIG.JOIN_MAX_HOPS then
         finish("Stopped after " .. CONFIG.JOIN_MAX_HOPS .. " hops")
-        notify("Joiner stopped: reached the hop limit")
+        notify("Next Joiner stopped: reached the hop limit")
         return
     end
     hopping = true
+
+    -- still cooling down after a refused teleport
+    local left = cooldownUntil - tick()
+    if left > 0 then
+        setStatus(("Cooling down for %ds..."):format(math.ceil(left)))
+        task.wait(left)
+        if not running or CONFIG.JOIN_MODE == "off" then
+            hopping = false
+            return
+        end
+    end
+
     setStatus("Looking for a server...")
-    local jobId = pickServer()
+    local placeId = targetPlaceId()          -- the list and the teleport use the same PlaceId
+    local jobId = pickServer(placeId)
     if not jobId or not running or CONFIG.JOIN_MODE == "off" then
         hopping = false
         if CONFIG.JOIN_MODE ~= "off" and running then
@@ -1893,17 +1954,34 @@ function Joiner.hop()
     while #visited > 80 do table.remove(visited, 1) end
     Settings.flush() -- the next server reads this file
     queueReload()
-    setStatus(("Hop %d%s: joining..."):format(CONFIG.JOIN_HOPS, CONFIG.JOIN_FROM_API and " (from the list)" or ""))
 
-    local ok = teleportTo(jobId)
-    -- if we are still here after 15s, the teleport didn't happen: try another server
+    hopToken = hopToken + 1
+    local my = hopToken
+    lastTried = { jobId = jobId, placeId = placeId, fromApi = CONFIG.JOIN_FROM_API }
+    setStatus(("Hop %d%s: joining %s..."):format(CONFIG.JOIN_HOPS,
+        CONFIG.JOIN_FROM_API and " (from the list)" or "", seaName(placeId) or "this Sea"))
+
+    local ok, err = teleportTo(jobId, placeId)
+    if not ok then
+        -- the call itself failed (bad id, blocked, already teleporting): back off and try another
+        hopping = false
+        lastTried = nil
+        local wait = startCooldown(0)
+        setStatus(("Teleport error (%s). Next try in %ds..."):format(tostring(err), math.ceil(wait)))
+        task.delay(wait, Joiner.hop)
+        return
+    end
+
+    -- still here after 15s: the teleport silently didn't happen
     task.delay(15, function()
-        if running and CONFIG.JOIN_MODE ~= "off" then
+        if my == hopToken and running and CONFIG.JOIN_MODE ~= "off" then
             hopping = false
-            Joiner.hop()
+            lastTried = nil
+            local wait = startCooldown(0)
+            setStatus(("No answer from Roblox. Next try in %ds..."):format(math.ceil(wait)))
+            task.delay(wait, Joiner.hop)
         end
     end)
-    if not ok then hopping = false end
 end
 
 local function hopAfterDelay()
@@ -1913,12 +1991,14 @@ local function hopAfterDelay()
     end)
 end
 
--- A server from the list turned out to have nothing: tell the list so nobody else wastes a hop
-function Joiner.markGone()
-    if not CONFIG.JOIN_FROM_API or not apiConfigured() then return end
+-- A server from the list turned out to have nothing (or refused us): tell the list so nobody
+-- else wastes a hop. With no arguments it means the server we are standing in.
+function Joiner.markGone(jobId, placeId, fromApi)
+    if fromApi == nil then fromApi = CONFIG.JOIN_FROM_API end
+    if not fromApi or not apiConfigured() then return end
     CONFIG.JOIN_FROM_API = false
     task.spawn(function()
-        httpPostJson(apiBase() .. "/gone", { jobId = game.JobId, placeId = game.PlaceId },
+        httpPostJson(apiBase() .. "/gone", { jobId = jobId or game.JobId, placeId = placeId or game.PlaceId },
             { ["x-key"] = CONFIG.API_KEY })
     end)
 end
@@ -2013,6 +2093,7 @@ function Joiner.start(mode)
     CONFIG.JOIN_HOPS = 0
     CONFIG.JOIN_VISITED = {}
     hopping = false
+    failStreak, cooldownUntil, lastTried = 0, 0, nil
     Settings.flush()
     queueReload()
     modeChanged()
@@ -2023,12 +2104,14 @@ function Joiner.start(mode)
 end
 
 -- one random hop, no checking
+-- one random hop, no checking (uses the Target Sea chosen in the hub)
 function Joiner.joinRandom()
     if hopping then return end
     task.spawn(function()
         hopping = true
         setStatus("Looking for a server...")
-        local jobId = pickServer()
+        local placeId = targetPlaceId()
+        local jobId = pickServer(placeId)
         if not jobId then
             hopping = false
             setStatus("No servers found")
@@ -2036,37 +2119,61 @@ function Joiner.joinRandom()
         end
         Settings.flush()
         queueReload()
-        setStatus("Joining...")
-        local ok = teleportTo(jobId)
-        task.delay(15, function() hopping = false end)
-        if not ok then hopping = false setStatus("Teleport failed") end
+        hopToken = hopToken + 1
+        local my = hopToken
+        lastTried = { jobId = jobId, placeId = placeId, fromApi = false }
+        setStatus("Joining " .. (seaName(placeId) or "a server") .. "...")
+        local ok, err = teleportTo(jobId, placeId)
+        if not ok then
+            hopping = false
+            lastTried = nil
+            setStatus("Teleport error (" .. tostring(err) .. ")")
+            return
+        end
+        task.delay(15, function()
+            if my == hopToken then hopping = false end
+        end)
     end)
 end
 
+-- join one exact server; the Job ID has to belong to the Target Sea chosen in the hub
 function Joiner.joinJob(id)
     id = tostring(id or ""):gsub("%s", "")
-    if #id < 8 then
-        setStatus("Paste a Job ID first")
+    if not validJobId(id) then
+        setStatus("That doesn't look like a Job ID (it has 36 characters with dashes)")
         return
     end
+    local placeId = targetPlaceId()
     Settings.flush()
     queueReload()
-    setStatus("Joining " .. id:sub(1, 8) .. "...")
-    local ok = teleportTo(id)
-    if not ok then setStatus("Teleport failed") end
+    setStatus("Joining " .. id:sub(1, 8) .. " in " .. (seaName(placeId) or "this Sea") .. "...")
+    local ok, err = teleportTo(id, placeId)
+    if not ok then setStatus("Teleport error (" .. tostring(err) .. ")") end
 end
 
--- Called once at startup: handle failed teleports, then continue a hop that was in progress
+-- Called once at startup: when Roblox refuses a teleport, back off and try another server
 function Joiner.attach()
     Conns.add("joiner", TeleportService.TeleportInitFailed:Connect(function(plr, result, msg)
         if plr ~= player then return end
         hopping = false
-        if CONFIG.JOIN_MODE ~= "off" and running then
-            setStatus("Teleport failed (" .. tostring(msg or result) .. "), trying another server...")
-            task.delay(CONFIG.JOIN_HOP_DELAY + 1, Joiner.hop)
-        else
-            setStatus("Teleport failed: " .. tostring(msg or result))
+        hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
+        local reason = tostring(msg or result)
+        if reason:lower():find("token") then
+            reason = reason .. " (that server may belong to a different Sea)"
         end
+        local tried = lastTried
+        lastTried = nil
+
+        if CONFIG.JOIN_MODE == "off" or not running then
+            setStatus("Teleport failed: " .. reason)
+            return
+        end
+        -- the server was full, closed or refused us: take it off the list, back off, try another
+        if tried and tried.fromApi then Joiner.markGone(tried.jobId, tried.placeId, true) end
+        local flooded = result == Enum.TeleportResult.Flooded or result == Enum.TeleportResult.IsTeleporting
+        local wait = startCooldown(flooded and 10 or 0)
+        setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
+        task.delay(wait, Joiner.hop)
     end))
 end
 
@@ -2361,8 +2468,9 @@ local function buildHub()
     ----------------------------------------------------------------------------
     -- tabs: sidebar buttons and page containers (rows come later)
     ----------------------------------------------------------------------------
-    local TABS = { { "Fruits", "🍎" }, { "Collect", "🧭" }, { "Joiner", "🛰" }, { "Settings", "⚙" } }
+    local TABS = { { "Fruits", "🍎" }, { "Collect", "🧭" }, { "Joiner", "🛰", "Next Joiner" }, { "Settings", "⚙" } }
     local pages, orders, registry, tabButtons = {}, {}, {}, {}
+    local tabLabels = {} -- tab key -> the name shown in the sidebar and as the page title
     local activeTab
     local switchToken = 0
 
@@ -2390,7 +2498,7 @@ local function buildHub()
             tween(tb.bar, { BackgroundTransparency = on and 0 or 1,
                 Size = on and UDim2.fromOffset(3, 16) or UDim2.fromOffset(3, 0) }, A.TAB)
         end
-        pageTitle.Text = name
+        pageTitle.Text = tabLabels[name] or name
 
         task.spawn(function()
             if prev then
@@ -2412,6 +2520,7 @@ local function buildHub()
 
     for i, tab in ipairs(TABS) do
         local name, icon = tab[1], tab[2]
+        tabLabels[name] = tab[3] or name
 
         local group = Instance.new("CanvasGroup")
         group.Size = UDim2.fromScale(1, 1)
@@ -2439,7 +2548,7 @@ local function buildHub()
         b.Position = UDim2.fromOffset(8, 28 + (i - 1) * 36)
         b.BackgroundColor3 = T.ACTIVE
         b.BackgroundTransparency = 1
-        b.Text = "   " .. icon .. "   " .. name
+        b.Text = "   " .. icon .. "   " .. tabLabels[name]
         b.TextColor3 = T.MUTED
         b.Font = Enum.Font.GothamMedium
         b.TextSize = 12
@@ -2813,7 +2922,7 @@ local function buildHub()
 
     -- ===== TAB: Joiner =====
     local function buildJoinerTab()
-        addSection("Joiner", "QUANTUM JOINER")
+        addSection("Joiner", "NEXT JOINER")
         local _, infoDesc = addRow("Joiner", "🛰", "This server", "", 0)
 
         local ageBtn, _, ageTitle = addAction("Joiner", "⏳", "Join " .. CONFIG.JOIN_MIN_HOURS .. "hr server",
@@ -2843,11 +2952,16 @@ local function buildHub()
             acc = acc + dt
             if acc < 1 then return end
             acc = 0
-            infoDesc.Text = ("Running %s  |  %d/%d players"):format(
-                formatAge(workspace.DistributedGameTime), #Players:GetPlayers(), Players.MaxPlayers)
+            infoDesc.Text = ("%s  |  Running %s  |  %d/%d players"):format(
+                seaName(game.PlaceId) or "Unknown Sea", formatAge(workspace.DistributedGameTime),
+                #Players:GetPlayers(), Players.MaxPlayers)
         end)
 
         addSection("Joiner", "OPTIONS")
+        addSegment("Joiner", "🌊", "Target Sea", "Where to hop: Here (this Sea), or Sea 1, 2 or 3",
+            { "Here", "1", "2", "3" },
+            function() return CONFIG.JOIN_SEA == 0 and "Here" or tostring(CONFIG.JOIN_SEA) end,
+            function(v) CONFIG.JOIN_SEA = (v == "Here") and 0 or tonumber(v) end)
         addStepper("Joiner", "🕓", "Minimum server age", "Hours the server must have been running",
             function() return CONFIG.JOIN_MIN_HOURS end,
             function(v)

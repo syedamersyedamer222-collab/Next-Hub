@@ -46,6 +46,9 @@ local CONFIG = {
     JOIN_SEA = 0,                -- 0 = hop inside the Sea you are in, or 1 / 2 / 3 to hop into that Sea
     -- A server's JobId only works together with the PlaceId of the Sea it belongs to.
     SEA_PLACE_IDS = { [1] = 2753915549, [2] = 79091703265657, [3] = 100117331123089 },
+    -- PlaceIds the script has actually seen while you were in each Sea (saved automatically). They win over
+    -- SEA_PLACE_IDS, so if the game's real IDs ever differ from the list above, the script corrects itself.
+    SEA_LEARNED = {},
     JOIN_HOPS = 0,               -- (used internally) hops so far
     JOIN_VISITED = {},           -- (used internally) server ids already tried
 
@@ -565,6 +568,7 @@ local function snapshot()
         JOIN_HOP_DELAY = CONFIG.JOIN_HOP_DELAY,
         JOIN_MAX_HOPS = CONFIG.JOIN_MAX_HOPS,
         JOIN_SEA = CONFIG.JOIN_SEA,
+        SEA_LEARNED = CONFIG.SEA_LEARNED,
         JOIN_HOPS = CONFIG.JOIN_HOPS,
         JOIN_VISITED = CONFIG.JOIN_VISITED,
         API_URL = CONFIG.API_URL,
@@ -622,6 +626,14 @@ local function applySettings(t)
     num("JOIN_MAX_HOPS", 10, 500, function(v) CONFIG.JOIN_MAX_HOPS = math.floor(v) end)
     num("JOIN_HOPS", 0, 100000, function(v) CONFIG.JOIN_HOPS = math.floor(v) end)
     num("JOIN_SEA", 0, 3, function(v) CONFIG.JOIN_SEA = math.floor(v) end)
+    if type(t.SEA_LEARNED) == "table" then
+        local learned = {}
+        for _, sea in ipairs({ "1", "2", "3" }) do
+            local id = t.SEA_LEARNED[sea]
+            if type(id) == "number" and id > 0 then learned[sea] = id end
+        end
+        CONFIG.SEA_LEARNED = learned
+    end
     if t.JOIN_MODE == "off" or t.JOIN_MODE == "age" or t.JOIN_MODE == "fruit" or t.JOIN_MODE == "scan" then CONFIG.JOIN_MODE = t.JOIN_MODE end
     if type(t.JOIN_VISITED) == "table" then
         local list = {}
@@ -1703,21 +1715,59 @@ local hopToken = 0        -- identifies the current hop attempt, so timers from 
 local failStreak = 0      -- teleports refused in a row (drives the cooldown)
 local cooldownUntil = 0   -- no new hop before this time
 local lastTried           -- { jobId, placeId, fromApi } of the teleport that is in flight
+local tokenFailures = 0   -- teleports refused with a "teleport token" error in a row
 
--- "Sea 1" / "Sea 2" / "Sea 3" for a PlaceId, or nil if it isn't one of them
+-- The PlaceId for a Sea: the one we actually saw there, otherwise the one in CONFIG.SEA_PLACE_IDS
+local function seaPlaceId(sea)
+    return CONFIG.SEA_LEARNED[tostring(sea)] or CONFIG.SEA_PLACE_IDS[sea]
+end
+
+-- "Sea 1" / "Sea 2" / "Sea 3" for a PlaceId, or nil if it isn't one we know
 local function seaName(placeId)
-    for sea, id in pairs(CONFIG.SEA_PLACE_IDS) do
-        if id == placeId then return "Sea " .. sea end
+    for sea = 1, 3 do
+        if seaPlaceId(sea) == placeId or CONFIG.SEA_PLACE_IDS[sea] == placeId then return "Sea " .. sea end
     end
 end
 
--- The PlaceId to use for the server list and for the teleport. Inside the same Sea that is
--- game.PlaceId; for another Sea it is that Sea's PlaceId from CONFIG.SEA_PLACE_IDS.
+-- Island names that only exist in one Sea. Used to tell which Sea we are in when the PlaceId is unfamiliar.
+local SEA_MARKERS = {
+    [3] = { "porttown", "hydra", "greattree", "floatingturtle", "castleonthesea", "hauntedcastle", "tikioutpost", "seaoftreats" },
+    [2] = { "kingdomofrose", "greenzone", "cursedship", "graveyard", "snowmountain", "hotandcold", "icecastle", "forgottenisland", "usoapp" },
+    [1] = { "piratevillage", "marinefort", "middletown", "frozenvillage", "fountaincity", "colosseum", "skylands", "magmavillage", "underwatercity" },
+}
+
+local function detectSea()
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local locs = origin and origin:FindFirstChild("Locations")
+    if not locs then return nil end
+    local names = {}
+    for _, part in ipairs(locs:GetChildren()) do names[#names + 1] = norm(part.Name) end
+    for _, sea in ipairs({ 3, 2, 1 }) do
+        for _, n in ipairs(names) do
+            for _, w in ipairs(SEA_MARKERS[sea]) do
+                if n:find(w, 1, true) then return sea end
+            end
+        end
+    end
+end
+
+-- Which Sea this server is in (1, 2 or 3), or nil if we can't tell
+local function currentSea()
+    for sea = 1, 3 do
+        if seaPlaceId(sea) == game.PlaceId or CONFIG.SEA_PLACE_IDS[sea] == game.PlaceId then return sea end
+    end
+    return detectSea()
+end
+
+-- The PlaceId to use for BOTH the server list and the teleport.
+-- Hopping inside the Sea you are in (or when the Sea can't be told) always uses game.PlaceId itself.
+-- Only a different Target Sea uses that Sea's PlaceId.
 local function targetPlaceId()
     local sea = CONFIG.JOIN_SEA
-    local id = CONFIG.SEA_PLACE_IDS[sea]
-    if sea == 0 or not id or id == game.PlaceId then return game.PlaceId end
-    return id
+    if sea == 0 then return game.PlaceId end
+    local here = currentSea()
+    if not here or sea == here then return game.PlaceId end
+    return seaPlaceId(sea) or game.PlaceId
 end
 
 -- A real JobId looks like 8-4-4-4-12 hex characters (36 in total)
@@ -1904,7 +1954,7 @@ local function finish(text, keepVisited)
     CONFIG.JOIN_FROM_API = false
     if not keepVisited then CONFIG.JOIN_VISITED = {} end
     hopping = false
-    failStreak, cooldownUntil, lastTried = 0, 0, nil
+    failStreak, cooldownUntil, lastTried, tokenFailures = 0, 0, nil, 0
     hopToken = hopToken + 1
     Settings.flush()
     setStatus(text)
@@ -1913,6 +1963,21 @@ end
 
 function Joiner.stop(text)
     finish(text or "Stopped")
+end
+
+-- if Roblox never answers a teleport, back off and try again
+local function armWatchdog()
+    hopToken = hopToken + 1
+    local my = hopToken
+    task.delay(15, function()
+        if my == hopToken and running and CONFIG.JOIN_MODE ~= "off" then
+            hopping = false
+            lastTried = nil
+            local wait = startCooldown(0)
+            setStatus(("No answer from Roblox. Next try in %ds..."):format(math.ceil(wait)))
+            task.delay(wait, Joiner.hop)
+        end
+    end)
 end
 
 -- one hop: pick a server, remember it, save, teleport (with a cooldown when Roblox refuses)
@@ -1936,8 +2001,29 @@ function Joiner.hop()
         end
     end
 
+    local placeId = targetPlaceId() -- game.PlaceId inside the same Sea; the list and the teleport share it
+
+    -- Roblox keeps refusing joins by JobId ("teleport token"): let its own matchmaking pick the server
+    if tokenFailures >= 3 then
+        CONFIG.JOIN_HOPS = CONFIG.JOIN_HOPS + 1
+        CONFIG.JOIN_FROM_API = false
+        Settings.flush()
+        queueReload()
+        lastTried = nil
+        setStatus(("Hop %d: joining %s (Roblox picks the server)..."):format(CONFIG.JOIN_HOPS, seaName(placeId) or "this Sea"))
+        local ok, err = pcall(function() TeleportService:Teleport(placeId, player) end)
+        if not ok then
+            hopping = false
+            local wait = startCooldown(0)
+            setStatus(("Teleport error (%s). Next try in %ds..."):format(tostring(err), math.ceil(wait)))
+            task.delay(wait, Joiner.hop)
+            return
+        end
+        armWatchdog()
+        return
+    end
+
     setStatus("Looking for a server...")
-    local placeId = targetPlaceId()          -- the list and the teleport use the same PlaceId
     local jobId = pickServer(placeId)
     if not jobId or not running or CONFIG.JOIN_MODE == "off" then
         hopping = false
@@ -1955,8 +2041,6 @@ function Joiner.hop()
     Settings.flush() -- the next server reads this file
     queueReload()
 
-    hopToken = hopToken + 1
-    local my = hopToken
     lastTried = { jobId = jobId, placeId = placeId, fromApi = CONFIG.JOIN_FROM_API }
     setStatus(("Hop %d%s: joining %s..."):format(CONFIG.JOIN_HOPS,
         CONFIG.JOIN_FROM_API and " (from the list)" or "", seaName(placeId) or "this Sea"))
@@ -1971,17 +2055,7 @@ function Joiner.hop()
         task.delay(wait, Joiner.hop)
         return
     end
-
-    -- still here after 15s: the teleport silently didn't happen
-    task.delay(15, function()
-        if my == hopToken and running and CONFIG.JOIN_MODE ~= "off" then
-            hopping = false
-            lastTried = nil
-            local wait = startCooldown(0)
-            setStatus(("No answer from Roblox. Next try in %ds..."):format(math.ceil(wait)))
-            task.delay(wait, Joiner.hop)
-        end
-    end)
+    armWatchdog()
 end
 
 local function hopAfterDelay()
@@ -2093,7 +2167,7 @@ function Joiner.start(mode)
     CONFIG.JOIN_HOPS = 0
     CONFIG.JOIN_VISITED = {}
     hopping = false
-    failStreak, cooldownUntil, lastTried = 0, 0, nil
+    failStreak, cooldownUntil, lastTried, tokenFailures = 0, 0, nil, 0
     Settings.flush()
     queueReload()
     modeChanged()
@@ -2158,11 +2232,16 @@ function Joiner.attach()
         hopping = false
         hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
         local reason = tostring(msg or result)
-        if reason:lower():find("token") then
-            reason = reason .. " (that server may belong to a different Sea)"
-        end
         local tried = lastTried
         lastTried = nil
+        if reason:lower():find("token") then
+            tokenFailures = tokenFailures + 1
+            if tried and tried.placeId ~= game.PlaceId then
+                reason = reason .. " (that server may belong to a different Sea)"
+            end
+        else
+            tokenFailures = 0
+        end
 
         if CONFIG.JOIN_MODE == "off" or not running then
             setStatus("Teleport failed: " .. reason)
@@ -2175,6 +2254,23 @@ function Joiner.attach()
         setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
         task.delay(wait, Joiner.hop)
     end))
+end
+
+-- Remember which PlaceId this Sea really uses, so a wrong ID in CONFIG can never break hopping
+function Joiner.learnSea()
+    task.spawn(function()
+        local sea
+        for _ = 1, 20 do -- the island markers can take a moment to load
+            sea = currentSea()
+            if sea or not running then break end
+            task.wait(0.5)
+        end
+        if sea and CONFIG.SEA_LEARNED[tostring(sea)] ~= game.PlaceId then
+            CONFIG.SEA_LEARNED[tostring(sea)] = game.PlaceId
+            log("Learned PlaceId", game.PlaceId, "for Sea", sea)
+            Settings.save()
+        end
+    end)
 end
 
 function Joiner.resume()
@@ -2952,9 +3048,10 @@ local function buildHub()
             acc = acc + dt
             if acc < 1 then return end
             acc = 0
-            infoDesc.Text = ("%s  |  Running %s  |  %d/%d players"):format(
-                seaName(game.PlaceId) or "Unknown Sea", formatAge(workspace.DistributedGameTime),
-                #Players:GetPlayers(), Players.MaxPlayers)
+            local sea = currentSea()
+            infoDesc.Text = ("%s (%d)  |  Running %s  |  %d/%d players"):format(
+                sea and ("Sea " .. sea) or "Unknown Sea", game.PlaceId,
+                formatAge(workspace.DistributedGameTime), #Players:GetPlayers(), Players.MaxPlayers)
         end)
 
         addSection("Joiner", "OPTIONS")
@@ -3101,6 +3198,7 @@ task.spawn(function()
     startIslands()                       -- cache the islands, then follow them with events
     if CONFIG.ESP_ENABLED then startESP() end   -- scan existing fruits once, then follow ChildAdded/Removed
     Joiner.attach()
+    Joiner.learnSea()
     Joiner.resume()                      -- if a hop was in progress, check this server and carry on
     log("Ready. Fruits are detected as they appear.")
 end)

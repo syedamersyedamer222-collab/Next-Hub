@@ -43,6 +43,9 @@ local CONFIG = {
     JOIN_HOP_DELAY = 2,          -- seconds to wait before each hop (helps avoid Roblox rate limits)
     JOIN_MAX_HOPS = 200,         -- stops by itself after this many hops, so it can't hop forever
     JOIN_FRUIT_WAIT = 6,         -- "fruit" mode: seconds to look for fruits after arriving
+    JOIN_USE_BROWSER = true,     -- join through the game's own server browser (the game itself signs the teleport,
+                                 -- so no client teleport token is needed). Falls back to TeleportToPlaceInstance.
+    JOIN_PENDING = "",           -- (used internally) a Job ID to join as soon as this script starts in the target Sea
     JOIN_SEA = 0,                -- 0 = hop inside the Sea you are in, or 1 / 2 / 3 to hop into that Sea
     -- A server's JobId only works together with the PlaceId of the Sea it belongs to.
     SEA_PLACE_IDS = { [1] = 2753915549, [2] = 79091703265657, [3] = 100117331123089 },
@@ -425,6 +428,7 @@ local UIS = game:GetService("UserInputService")
 local VIM = game:GetService("VirtualInputManager")
 local GuiService = game:GetService("GuiService")
 local TeleportService = game:GetService("TeleportService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local player = Players.LocalPlayer
 
@@ -571,6 +575,8 @@ local function snapshot()
         JOIN_HOP_DELAY = CONFIG.JOIN_HOP_DELAY,
         JOIN_MAX_HOPS = CONFIG.JOIN_MAX_HOPS,
         JOIN_SEA = CONFIG.JOIN_SEA,
+        JOIN_USE_BROWSER = CONFIG.JOIN_USE_BROWSER,
+        JOIN_PENDING = CONFIG.JOIN_PENDING,
         SEA_LEARNED = CONFIG.SEA_LEARNED,
         JOIN_JOBID_BLOCKED = CONFIG.JOIN_JOBID_BLOCKED,
         JOIN_HOPS = CONFIG.JOIN_HOPS,
@@ -618,6 +624,10 @@ local function applySettings(t)
     if type(t.RELOAD_URL) == "string" and #t.RELOAD_URL < 400 then CONFIG.RELOAD_URL = t.RELOAD_URL end
     bool("JOIN_GOOD_ONLY", function(v) CONFIG.JOIN_GOOD_ONLY = v end)
     bool("JOIN_USE_API", function(v) CONFIG.JOIN_USE_API = v end)
+    bool("JOIN_USE_BROWSER", function(v) CONFIG.JOIN_USE_BROWSER = v end)
+    if type(t.JOIN_PENDING) == "string" and #t.JOIN_PENDING <= 40 and t.JOIN_PENDING:match("^[%x%-]*$") then
+        CONFIG.JOIN_PENDING = t.JOIN_PENDING
+    end
     bool("JOIN_API_FALLBACK", function(v) CONFIG.JOIN_API_FALLBACK = v end)
     bool("JOIN_FROM_API", function(v) CONFIG.JOIN_FROM_API = v end)
     num("SCAN_AGE_HOURS", 1, 24, function(v) CONFIG.SCAN_AGE_HOURS = v end)
@@ -1968,6 +1978,65 @@ local function teleportRandom(placeId)
     end)
 end
 
+-- Joining through the game's own remotes. The game's server does the teleport itself, so no
+-- client-side teleport token is needed. (Remote names and arguments come from how Blox Fruits scripts
+-- usually do it; the console shows exactly what is sent and what the game answers.)
+local SEA_TRAVEL = { [1] = "TravelMain", [2] = "TravelDressrosa", [3] = "TravelZou" }
+local onTeleportRefused -- defined below; called when any kind of join is refused
+
+local function browserRemote()
+    return ReplicatedStorage:FindFirstChild("__ServerBrowser")
+end
+
+-- The browser only reaches servers of the Sea we are standing in
+local function canUseBrowser(placeId)
+    return CONFIG.JOIN_USE_BROWSER and placeId == game.PlaceId and browserRemote() ~= nil
+end
+
+-- Join one server through the server browser. Runs on its own thread, because InvokeServer waits
+-- for the game's answer and the teleport may start before it arrives.
+local function gameJoin(jobId)
+    local remote = browserRemote()
+    if not remote then return false, "__ServerBrowser not found" end
+    if not validJobId(jobId) then return false, "invalid server id" end
+    print(("[Next Joiner] __ServerBrowser(\"teleport\", \"%s\")"):format(jobId))
+    task.spawn(function()
+        local ok, res = pcall(function()
+            if remote:IsA("RemoteFunction") then return remote:InvokeServer("teleport", jobId) end
+            remote:FireServer("teleport", jobId)
+        end)
+        print("[Next Joiner] __ServerBrowser answered:", ok, tostring(res))
+        if not ok and onTeleportRefused then onTeleportRefused(nil, "server browser: " .. tostring(res)) end
+    end)
+    return true
+end
+
+-- Travel to another Sea with the game's own travel remote (the game signs this teleport too)
+local function travelToSea(sea)
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    local commF = remotes and remotes:FindFirstChild("CommF_")
+    local arg = SEA_TRAVEL[sea]
+    if not (commF and arg) then return false, "travel remote not found" end
+    print(("[Next Joiner] CommF_(\"%s\")  (travel to Sea %d)"):format(arg, sea))
+    task.spawn(function()
+        local ok, res = pcall(function() return commF:InvokeServer(arg) end)
+        print("[Next Joiner] travel answered:", ok, tostring(res))
+        if not ok and onTeleportRefused then onTeleportRefused(nil, "travel: " .. tostring(res)) end
+    end)
+    return true
+end
+
+-- Join a specific server: through the game's server browser when that is possible,
+-- otherwise with TeleportToPlaceInstance. Returns ok, error.
+local function joinServer(jobId, placeId)
+    if canUseBrowser(placeId) then
+        local ok, err = gameJoin(jobId)
+        if ok then return true end
+        print("[Next Joiner] server browser not usable (" .. tostring(err) .. "), using TeleportToPlaceInstance")
+    end
+    return teleportTo(jobId, placeId)
+end
+
 -- the first fruit on this server that matches what the user asked for
 local function findFruit()
     for _, info in pairs(Fruits) do
@@ -2030,8 +2099,27 @@ function Joiner.hop()
 
     local placeId = targetPlaceId() -- game.PlaceId inside the same Sea; the list and the teleport share it
 
-    -- This place refused a join-by-JobId before ("teleport token"): let Roblox pick the server
-    if CONFIG.JOIN_JOBID_BLOCKED[pidKey(placeId)] then
+    -- The Target Sea is a different Sea: travel there with the game's own remote first,
+    -- then keep hopping inside it once the script starts again over there.
+    if CONFIG.JOIN_USE_BROWSER and CONFIG.JOIN_SEA ~= 0 and placeId ~= game.PlaceId then
+        local ok, err = travelToSea(CONFIG.JOIN_SEA)
+        if ok then
+            CONFIG.JOIN_HOPS = CONFIG.JOIN_HOPS + 1
+            Settings.flush()
+            queueReload()
+            lastTried = nil
+            setStatus(("Traveling to Sea %d..."):format(CONFIG.JOIN_SEA))
+            armWatchdog()
+            return
+        end
+        print("[Next Joiner] can't travel with the game's remote (" .. tostring(err) .. "), using a normal teleport")
+    end
+
+    local useBrowser = canUseBrowser(placeId)
+
+    -- This place refused a join-by-JobId before ("teleport token") and the game's browser isn't
+    -- available: let Roblox pick the server
+    if CONFIG.JOIN_JOBID_BLOCKED[pidKey(placeId)] and not useBrowser then
         CONFIG.JOIN_HOPS = CONFIG.JOIN_HOPS + 1
         CONFIG.JOIN_FROM_API = false
         Settings.flush()
@@ -2069,10 +2157,11 @@ function Joiner.hop()
     queueReload()
 
     lastTried = { jobId = jobId, placeId = placeId, fromApi = CONFIG.JOIN_FROM_API, kind = "hop" }
-    setStatus(("Hop %d%s: joining %s..."):format(CONFIG.JOIN_HOPS,
-        CONFIG.JOIN_FROM_API and " (from the list)" or "", seaName(placeId) or "this Sea"))
+    setStatus(("Hop %d%s: joining %s%s..."):format(CONFIG.JOIN_HOPS,
+        CONFIG.JOIN_FROM_API and " (from the list)" or "", seaName(placeId) or "this Sea",
+        useBrowser and " via the game's server browser" or ""))
 
-    local ok, err = teleportTo(jobId, placeId)
+    local ok, err = joinServer(jobId, placeId)
     if not ok then
         -- the call itself failed (bad id, blocked, already teleporting): back off and try another
         hopping = false
@@ -2204,7 +2293,6 @@ function Joiner.start(mode)
     task.spawn(Joiner.evaluate)
 end
 
--- one random hop, no checking
 -- one random hop, no checking (uses the Target Sea chosen in the hub)
 function Joiner.joinRandom()
     if hopping then return end
@@ -2214,8 +2302,18 @@ function Joiner.joinRandom()
         Settings.flush()
         queueReload()
 
-        -- a place that refused JobId joins before: let Roblox pick the server
-        if CONFIG.JOIN_JOBID_BLOCKED[pidKey(placeId)] then
+        -- another Sea: travel there with the game's own remote
+        if CONFIG.JOIN_USE_BROWSER and CONFIG.JOIN_SEA ~= 0 and placeId ~= game.PlaceId then
+            local ok, err = travelToSea(CONFIG.JOIN_SEA)
+            if ok then
+                setStatus(("Traveling to Sea %d..."):format(CONFIG.JOIN_SEA))
+                task.delay(15, function() hopping = false end)
+                return
+            end
+        end
+
+        -- a place that refused JobId joins before, with no game browser to use: let Roblox pick the server
+        if CONFIG.JOIN_JOBID_BLOCKED[pidKey(placeId)] and not canUseBrowser(placeId) then
             setStatus("Joining " .. (seaName(placeId) or "a server") .. " (Roblox picks the server)...")
             local ok, err = teleportRandom(placeId)
             if not ok then setStatus("Teleport error (" .. tostring(err) .. ")") end
@@ -2234,7 +2332,7 @@ function Joiner.joinRandom()
         local my = hopToken
         lastTried = { jobId = jobId, placeId = placeId, fromApi = false, kind = "random" }
         setStatus("Joining " .. (seaName(placeId) or "a server") .. "...")
-        local ok, err = teleportTo(jobId, placeId)
+        local ok, err = joinServer(jobId, placeId)
         if not ok then
             hopping = false
             lastTried = nil
@@ -2257,9 +2355,24 @@ function Joiner.joinJob(id)
     local placeId = targetPlaceId()
     Settings.flush()
     queueReload()
+
+    -- the server is in another Sea: travel there first; the join happens as soon as the script
+    -- starts over there (needs autoexecute or a reload link, like every hop)
+    if CONFIG.JOIN_USE_BROWSER and CONFIG.JOIN_SEA ~= 0 and placeId ~= game.PlaceId then
+        CONFIG.JOIN_PENDING = id
+        Settings.flush()
+        local ok, err = travelToSea(CONFIG.JOIN_SEA)
+        if ok then
+            setStatus(("Traveling to Sea %d, then joining %s..."):format(CONFIG.JOIN_SEA, id:sub(1, 8)))
+            return
+        end
+        CONFIG.JOIN_PENDING = ""
+        Settings.flush()
+    end
+
     lastTried = { jobId = id, placeId = placeId, fromApi = false, kind = "job" }
     setStatus("Joining " .. id:sub(1, 8) .. " in " .. (seaName(placeId) or "this Sea") .. "...")
-    local ok, err = teleportTo(id, placeId)
+    local ok, err = joinServer(id, placeId)
     if not ok then setStatus("Teleport error (" .. tostring(err) .. ")") end
 end
 
@@ -2271,89 +2384,62 @@ function Joiner.resetBlocked()
     setStatus("JobId joins will be tried again")
 end
 
--- Called once at startup: when Roblox refuses a teleport, back off and try another server
-function Joiner.attach()
-    Conns.add("joiner", TeleportService.TeleportInitFailed:Connect(function(plr, result, msg)
-        if plr ~= player then return end
-        hopping = false
-        hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
-        local reason = tostring(msg or result)
-        local tried = lastTried
-        lastTried = nil
-        print(("[Next Joiner] Teleport refused: result=%s message=%s placeId=%s jobId=%s"):format(
-            tostring(result), reason, tried and pidKey(tried.placeId) or "?", tried and tried.jobId or "?"))
+-- A join was refused (or its remote call failed). Back off and try another server; on a
+-- "teleport token" error, switch to letting Roblox pick the server straight away.
+onTeleportRefused = function(result, reason)
+    hopping = false
+    hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
+    local tried = lastTried
+    lastTried = nil
+    print(("[Next Joiner] Join refused: result=%s message=%s placeId=%s jobId=%s"):format(
+        tostring(result), reason, tried and pidKey(tried.placeId) or "?", tried and tried.jobId or "?"))
 
-        -- "Cannot join with teleport token": this place does not accept joins by JobId
-        if reason:lower():find("token") then
-            tokenFailures = tokenFailures + 1
-            local pid = tried and tried.placeId or game.PlaceId
-            CONFIG.JOIN_JOBID_BLOCKED[pidKey(pid)] = true -- remember it, so later hops skip the JobId attempt
-            Settings.save()
-            if tried and tried.fromApi then Joiner.markGone(tried.jobId, pid, true) end
+    if reason:lower():find("token") then
+        tokenFailures = tokenFailures + 1
+        local pid = tried and tried.placeId or game.PlaceId
+        CONFIG.JOIN_JOBID_BLOCKED[pidKey(pid)] = true -- remember it, so later hops skip the failing attempt
+        Settings.save()
+        if tried and tried.fromApi then Joiner.markGone(tried.jobId, pid, true) end
 
-            -- immediately let Roblox pick a server (but not when the user asked for one exact Job ID)
-            local hopping_ = CONFIG.JOIN_MODE ~= "off"
-            if running and tried and tried.kind ~= "job" and (hopping_ or tried.kind == "random") then
-                setStatus("Join by JobId was refused (teleport token). Letting Roblox pick the server...")
-                local ok, err = teleportRandom(pid)
-                if ok then
-                    if hopping_ then
-                        hopping = true
-                        armWatchdog()
-                    end
-                else
-                    local wait = startCooldown(0)
-                    setStatus(("Teleport error (%s). Next try in %ds..."):format(tostring(err), math.ceil(wait)))
-                    if hopping_ then task.delay(wait, Joiner.hop) end
+        -- immediately let Roblox pick a server (but not when the user asked for one exact Job ID)
+        local hopMode = CONFIG.JOIN_MODE ~= "off"
+        if running and tried and tried.kind ~= "job" and (hopMode or tried.kind == "random") then
+            setStatus("Join by JobId was refused (teleport token). Letting Roblox pick the server...")
+            local ok, err = teleportRandom(pid)
+            if ok then
+                if hopMode then
+                    hopping = true
+                    armWatchdog()
                 end
             else
-                setStatus("This place refused joining that exact server (teleport token)")
+                local wait = startCooldown(0)
+                setStatus(("Teleport error (%s). Next try in %ds..."):format(tostring(err), math.ceil(wait)))
+                if hopMode then task.delay(wait, Joiner.hop) end
             end
-            return
+        else
+            setStatus("This place refused joining that exact server (teleport token)")
         end
-        tokenFailures = 0
+        return
+    end
+    tokenFailures = 0
 
-        if CONFIG.JOIN_MODE == "off" or not running then
-            setStatus("Teleport failed: " .. reason)
-            return
-        end
-        -- the server was full, closed or refused us: take it off the list, back off, try another
-        if tried and tried.fromApi then Joiner.markGone(tried.jobId, tried.placeId, true) end
-        local flooded = result == Enum.TeleportResult.Flooded or result == Enum.TeleportResult.IsTeleporting
-        local wait = startCooldown(flooded and 10 or 0)
-        setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
-        task.delay(wait, Joiner.hop)
-    end))
+    if CONFIG.JOIN_MODE == "off" or not running then
+        setStatus("Teleport failed: " .. reason)
+        return
+    end
+    -- the server was full, closed or refused us: take it off the list, back off, try another
+    if tried and tried.fromApi then Joiner.markGone(tried.jobId, tried.placeId, true) end
+    local flooded = result == Enum.TeleportResult.Flooded or result == Enum.TeleportResult.IsTeleporting
+    local wait = startCooldown(flooded and 10 or 0)
+    setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
+    task.delay(wait, Joiner.hop)
 end
 
--- Called once at startup: when Roblox refuses a teleport, back off and try another server
+-- Called once at startup: listen for refused teleports
 function Joiner.attach()
     Conns.add("joiner", TeleportService.TeleportInitFailed:Connect(function(plr, result, msg)
         if plr ~= player then return end
-        hopping = false
-        hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
-        local reason = tostring(msg or result)
-        local tried = lastTried
-        lastTried = nil
-        if reason:lower():find("token") then
-            tokenFailures = tokenFailures + 1
-            if tried and tried.placeId ~= game.PlaceId then
-                reason = reason .. " (that server may belong to a different Sea)"
-            end
-        else
-            tokenFailures = 0
-        end
-
-        if CONFIG.JOIN_MODE == "off" or not running then
-            setStatus("Teleport failed: " .. reason)
-            return
-        end
-        -- the server was full, closed or refused us: take it off the list, back off, try another
-        if tried and tried.fromApi then Joiner.markGone(tried.jobId, tried.placeId, true) end
-        local flooded = result == Enum.TeleportResult.Flooded or result == Enum.TeleportResult.IsTeleporting
-        local wait = startCooldown(flooded and 10 or 0)
-        setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
-        task.delay(wait, Joiner.hop)
+        onTeleportRefused(result, tostring(msg or result))
     end))
 end
 
@@ -2375,10 +2461,25 @@ function Joiner.learnSea()
 end
 
 function Joiner.resume()
-    if CONFIG.JOIN_MODE == "off" then return end
+    if CONFIG.JOIN_MODE == "off" and CONFIG.JOIN_PENDING == "" then return end
     task.spawn(function()
         task.wait(1.5) -- let the game and the first fruit scan settle
-        if running and CONFIG.JOIN_MODE ~= "off" then Joiner.evaluate() end
+        if not running then return end
+
+        -- a Job ID saved before traveling to this Sea: join it now
+        if CONFIG.JOIN_PENDING ~= "" then
+            local id = CONFIG.JOIN_PENDING
+            CONFIG.JOIN_PENDING = ""
+            Settings.flush()
+            ReplicatedStorage:WaitForChild("__ServerBrowser", 10) -- the game's remotes can load late
+            setStatus("Joining the saved server " .. id:sub(1, 8) .. "...")
+            lastTried = { jobId = id, placeId = game.PlaceId, fromApi = false, kind = "job" }
+            local ok, err = joinServer(id, game.PlaceId)
+            if not ok then setStatus("Teleport error (" .. tostring(err) .. ")") end
+            return
+        end
+
+        if CONFIG.JOIN_MODE ~= "off" then Joiner.evaluate() end
     end)
 end
 
@@ -3155,8 +3256,9 @@ local function buildHub()
             if acc < 1 then return end
             acc = 0
             local sea = currentSea()
-            infoDesc.Text = ("%s  |  Running %s  |  %d/%d players"):format(
+            infoDesc.Text = ("%s  |  %s  |  Running %s  |  %d/%d players"):format(
                 sea and ("Sea " .. sea) or "Unknown Sea",
+                browserRemote() and "server browser found" or "no server browser",
                 formatAge(workspace.DistributedGameTime), #Players:GetPlayers(), Players.MaxPlayers)
         end)
 
@@ -3208,6 +3310,10 @@ local function buildHub()
             function(v) CONFIG.SCAN_AGE_HOURS = v end, 1, 1, 24)
         paintButtons()
 
+        addToggle("Joiner", "🧭", "Use the game's server browser",
+            "Joins through the game itself, so no teleport token is needed",
+            function() return CONFIG.JOIN_USE_BROWSER end,
+            function(v) CONFIG.JOIN_USE_BROWSER = v end)
         addAction("Joiner", "🔓", "Retry JobId joins",
             "If a Sea refused joining a server by id, the joiner stops trying. This clears that.", "Reset", function()
                 Joiner.resetBlocked()

@@ -40,9 +40,16 @@ local CONFIG = {
     JOIN_MODE = "off",           -- "off", "age" (find a long-running server) or "fruit" (find a server with a fruit)
     JOIN_MIN_HOURS = 4,          -- "age" mode: the server must have been running at least this many hours
     JOIN_GOOD_ONLY = false,      -- "fruit" mode: only stop for Mythical or Legendary fruits
+    -- Next Joiner filters (they apply to the shared list; the player limit also applies to random hops)
+    JOIN_VISITED_MAX = 20,       -- recent JobIds that are remembered and never rejoined
+    JOIN_MAX_PLAYERS = 0,        -- skip servers with more players than this (0 = any)
+    JOIN_MAX_REPORT_AGE = 90,    -- ignore listed servers reported more than this many seconds ago (0 = any)
+    JOIN_TARGET_FRUIT = "",      -- only servers whose fruit name, tier or island contains this text ("" = any)
     JOIN_HOP_DELAY = 2,          -- seconds to wait before each hop (helps avoid Roblox rate limits)
     JOIN_MAX_HOPS = 200,         -- stops by itself after this many hops, so it can't hop forever
     JOIN_FRUIT_WAIT = 6,         -- "fruit" mode: seconds to look for fruits after arriving
+    JOIN_KEEP_HOPPING = false,   -- false: each Join click joins ONE server, and the hub stays idle after it loads there.
+                                 -- true: the joiner keeps hopping from server to server until it finds a match.
     JOIN_USE_BROWSER = true,     -- join through the game's own server browser (the game itself signs the teleport,
                                  -- so no client teleport token is needed). Falls back to TeleportToPlaceInstance.
     JOIN_PENDING = "",           -- (used internally) a Job ID to join as soon as this script starts in the target Sea
@@ -572,10 +579,14 @@ local function snapshot()
         JOIN_MODE = CONFIG.JOIN_MODE,
         JOIN_MIN_HOURS = CONFIG.JOIN_MIN_HOURS,
         JOIN_GOOD_ONLY = CONFIG.JOIN_GOOD_ONLY,
+        JOIN_MAX_PLAYERS = CONFIG.JOIN_MAX_PLAYERS,
+        JOIN_MAX_REPORT_AGE = CONFIG.JOIN_MAX_REPORT_AGE,
+        JOIN_TARGET_FRUIT = CONFIG.JOIN_TARGET_FRUIT,
         JOIN_HOP_DELAY = CONFIG.JOIN_HOP_DELAY,
         JOIN_MAX_HOPS = CONFIG.JOIN_MAX_HOPS,
         JOIN_SEA = CONFIG.JOIN_SEA,
         JOIN_USE_BROWSER = CONFIG.JOIN_USE_BROWSER,
+        JOIN_KEEP_HOPPING = CONFIG.JOIN_KEEP_HOPPING,
         JOIN_PENDING = CONFIG.JOIN_PENDING,
         SEA_LEARNED = CONFIG.SEA_LEARNED,
         JOIN_JOBID_BLOCKED = CONFIG.JOIN_JOBID_BLOCKED,
@@ -625,6 +636,7 @@ local function applySettings(t)
     bool("JOIN_GOOD_ONLY", function(v) CONFIG.JOIN_GOOD_ONLY = v end)
     bool("JOIN_USE_API", function(v) CONFIG.JOIN_USE_API = v end)
     bool("JOIN_USE_BROWSER", function(v) CONFIG.JOIN_USE_BROWSER = v end)
+    bool("JOIN_KEEP_HOPPING", function(v) CONFIG.JOIN_KEEP_HOPPING = v end)
     if type(t.JOIN_PENDING) == "string" and #t.JOIN_PENDING <= 40 and t.JOIN_PENDING:match("^[%x%-]*$") then
         CONFIG.JOIN_PENDING = t.JOIN_PENDING
     end
@@ -636,6 +648,9 @@ local function applySettings(t)
         if type(t[key]) == "string" and #t[key] < 300 then CONFIG[key] = t[key] end
     end
     num("JOIN_MIN_HOURS", 1, 24, function(v) CONFIG.JOIN_MIN_HOURS = v end)
+    num("JOIN_MAX_PLAYERS", 0, 30, function(v) CONFIG.JOIN_MAX_PLAYERS = math.floor(v) end)
+    num("JOIN_MAX_REPORT_AGE", 0, 600, function(v) CONFIG.JOIN_MAX_REPORT_AGE = math.floor(v) end)
+    if type(t.JOIN_TARGET_FRUIT) == "string" and #t.JOIN_TARGET_FRUIT <= 30 then CONFIG.JOIN_TARGET_FRUIT = t.JOIN_TARGET_FRUIT end
     num("JOIN_HOP_DELAY", 1, 10, function(v) CONFIG.JOIN_HOP_DELAY = v end)
     num("JOIN_MAX_HOPS", 10, 500, function(v) CONFIG.JOIN_MAX_HOPS = math.floor(v) end)
     num("JOIN_HOPS", 0, 100000, function(v) CONFIG.JOIN_HOPS = math.floor(v) end)
@@ -655,12 +670,13 @@ local function applySettings(t)
         end
         CONFIG.SEA_LEARNED = learned
     end
-    if t.JOIN_MODE == "off" or t.JOIN_MODE == "age" or t.JOIN_MODE == "fruit" or t.JOIN_MODE == "scan" then CONFIG.JOIN_MODE = t.JOIN_MODE end
+    if t.JOIN_MODE == "off" or t.JOIN_MODE == "age" or t.JOIN_MODE == "fruit" or t.JOIN_MODE == "scan" or t.JOIN_MODE == "best" then CONFIG.JOIN_MODE = t.JOIN_MODE end
     if type(t.JOIN_VISITED) == "table" then
         local list = {}
         for _, id in ipairs(t.JOIN_VISITED) do
             if type(id) == "string" and #id < 64 and #list < 100 then list[#list + 1] = id end
         end
+        while #list > CONFIG.JOIN_VISITED_MAX do table.remove(list, 1) end -- keep only the most recent
         CONFIG.JOIN_VISITED = list
     end
     if type(t.TIERS) == "table" then
@@ -713,7 +729,14 @@ local function queueReload()
     if reloadQueued or not CONFIG.RELOAD_ON_TELEPORT or CONFIG.RELOAD_URL == "" then return end
     local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
     if not q then return end
-    local ok = pcall(q, ("loadstring(game:HttpGet(%q))()"):format(CONFIG.RELOAD_URL))
+    -- the recent JobIds travel with the script too, so the anti-loop memory survives even if the save file can't
+    local ids = {}
+    for _, id in ipairs(CONFIG.JOIN_VISITED) do
+        if type(id) == "string" and id:match("^[%x%-]+$") then ids[#ids + 1] = ("%q"):format(id) end
+    end
+    local code = ("local e = (getgenv and getgenv()) or _G; e.NEXTHUB_VISITED = {%s}; loadstring(game:HttpGet(%q))()")
+        :format(table.concat(ids, ","), CONFIG.RELOAD_URL)
+    local ok = pcall(q, code)
     if ok then
         reloadQueued = true
         log("Will reload after the next server hop.")
@@ -1791,6 +1814,17 @@ local function targetPlaceId()
     return seaPlaceId(sea) or game.PlaceId
 end
 
+-- Remember a JobId (most recent last). Only the last CONFIG.JOIN_VISITED_MAX are kept.
+local function noteVisited(id)
+    if type(id) ~= "string" or id == "" then return end
+    local list = CONFIG.JOIN_VISITED
+    for i = #list, 1, -1 do
+        if list[i] == id then table.remove(list, i) end
+    end
+    list[#list + 1] = id
+    while #list > CONFIG.JOIN_VISITED_MAX do table.remove(list, 1) end
+end
+
 -- PlaceId as plain digits. (tostring turns a 15-digit number into 1.0011733112309e+14, so %d is used.)
 local function pidKey(placeId)
     return ("%d"):format(placeId)
@@ -1803,7 +1837,12 @@ end
 
 -- After a refused teleport (full, closed or invalid server) wait a little longer each time:
 -- hop delay x2, x4, x8 ... up to 30 seconds. `minSeconds` raises the floor (Roblox flood limits).
-local function startCooldown(minSeconds)
+local function startCooldown(minSeconds, fast)
+    if fast then -- a full server: try the next one almost at once, and count it as half a failure
+        failStreak = failStreak + 0.5
+        cooldownUntil = tick() + 0.5
+        return 0.5
+    end
     failStreak = failStreak + 1
     local wait = math.max(minSeconds or 0, math.min(30, CONFIG.JOIN_HOP_DELAY * 2 ^ failStreak))
     cooldownUntil = tick() + wait
@@ -1867,20 +1906,42 @@ local function apiConfigured()
     return CONFIG.API_URL ~= "" and CONFIG.API_KEY ~= ""
 end
 
--- servers that scanner accounts have reported, best first
+-- servers that scanner accounts have reported. The answer is reused for 8 seconds, so trying
+-- the next candidate after a failed join doesn't download the list again.
+local listCache = { key = nil, t = 0, list = nil }
+
 local function apiServers(kind, placeId)
-    local q = ("/servers?placeId=%d&kind=%s&limit=30&key=%s"):format(
+    local key = table.concat({ kind, pidKey(placeId or game.PlaceId), tostring(CONFIG.JOIN_GOOD_ONLY),
+        tostring(CONFIG.JOIN_MIN_HOURS) }, "|")
+    if listCache.key == key and listCache.list and tick() - listCache.t < 8 then return listCache.list end
+
+    local q = ("/servers?placeId=%d&kind=%s&limit=40&key=%s"):format(
         placeId or game.PlaceId, kind, HttpService:UrlEncode(CONFIG.API_KEY))
     if kind == "fruit" and CONFIG.JOIN_GOOD_ONLY then q = q .. "&tier=good" end
     if kind == "age" then q = q .. "&minAge=" .. math.floor(CONFIG.JOIN_MIN_HOURS * 3600) end
     local body, code = httpGet(apiBase() .. q)
     if not body then return nil, code end
     local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
-    if ok and type(data) == "table" and type(data.servers) == "table" then return data.servers end
+    if ok and type(data) == "table" and type(data.servers) == "table" then
+        listCache = { key = key, t = tick(), list = data.servers }
+        return data.servers
+    end
     return nil, "bad answer"
 end
 
--- the best listed server we haven't tried yet
+-- does a listed server match the Target fruit filter? (fruit name, tier or island contains the text)
+local function matchesTarget(sv)
+    local want = CONFIG.JOIN_TARGET_FRUIT:lower()
+    if want == "" then return true end
+    if type(sv.fruits) ~= "table" then return false end
+    for _, f in ipairs(sv.fruits) do
+        local hay = (tostring(f.name) .. " " .. tostring(f.tier) .. " " .. tostring(f.island)):lower()
+        if hay:find(want, 1, true) then return true end
+    end
+    return false
+end
+
+-- The newest listed server that passes every filter and that we haven't visited lately
 local function apiPick(kind, placeId)
     local list, err = apiServers(kind, placeId)
     if not list then
@@ -1889,14 +1950,28 @@ local function apiPick(kind, placeId)
     end
     local tried = { [game.JobId] = true }
     for _, id in ipairs(CONFIG.JOIN_VISITED) do tried[id] = true end
+
+    local ok = {}
     for _, sv in ipairs(list) do
-        local full = type(sv.players) == "number" and type(sv.max) == "number" and sv.players >= sv.max - 1
-        if type(sv.jobId) == "string" and not tried[sv.jobId] and not full then
-            local first = type(sv.fruits) == "table" and sv.fruits[1]
-            local what = first and (tostring(first.name) .. " on " .. tostring(first.island)) or ""
-            return sv.jobId, what
+        if type(sv.jobId) == "string" and not tried[sv.jobId] then
+            local players = type(sv.players) == "number" and sv.players or nil
+            local full = players ~= nil and type(sv.max) == "number" and players >= sv.max - 1
+            local tooMany = CONFIG.JOIN_MAX_PLAYERS > 0 and players ~= nil and players > CONFIG.JOIN_MAX_PLAYERS
+            local tooOld = CONFIG.JOIN_MAX_REPORT_AGE > 0 and type(sv.reportedSecondsAgo) == "number"
+                and sv.reportedSecondsAgo > CONFIG.JOIN_MAX_REPORT_AGE
+            if not full and not tooMany and not tooOld and (kind ~= "fruit" or matchesTarget(sv)) then
+                ok[#ok + 1] = sv
+            end
         end
     end
+    table.sort(ok, function(a, b) -- newest report first
+        return (a.reportedSecondsAgo or 1e9) < (b.reportedSecondsAgo or 1e9)
+    end)
+    local sv = ok[1]
+    if not sv then return nil end
+    local first = type(sv.fruits) == "table" and sv.fruits[1]
+    local what = first and (tostring(first.name) .. " on " .. tostring(first.island)) or ""
+    return sv.jobId, what
 end
 
 local SERVER_HOSTS = { "games.roblox.com", "games.roproxy.com" }
@@ -1923,7 +1998,8 @@ local function pickRandomServer(placeId)
         for _, sv in ipairs(data.data) do
             if type(sv.id) == "string" and not tried[sv.id]
                 and type(sv.playing) == "number" and type(sv.maxPlayers) == "number"
-                and sv.playing < sv.maxPlayers - 1 then
+                and sv.playing < sv.maxPlayers - 1
+                and (CONFIG.JOIN_MAX_PLAYERS == 0 or sv.playing <= CONFIG.JOIN_MAX_PLAYERS) then
                 candidates[#candidates + 1] = sv.id
             end
         end
@@ -1938,8 +2014,9 @@ end
 local function pickServer(placeId)
     placeId = placeId or targetPlaceId()
     local mode = CONFIG.JOIN_MODE
-    if CONFIG.JOIN_USE_API and apiConfigured() and (mode == "fruit" or mode == "age") then
-        local id, what = apiPick(mode, placeId)
+    if CONFIG.JOIN_USE_API and apiConfigured() and (mode == "fruit" or mode == "age" or mode == "best") then
+        setStatus("Scanning...")
+        local id, what = apiPick(mode == "age" and "age" or "fruit", placeId)
         if id then
             CONFIG.JOIN_FROM_API = true
             if what ~= "" then setStatus("From the list: " .. what) end
@@ -1950,7 +2027,7 @@ local function pickServer(placeId)
             setStatus("Nothing on the list yet, waiting...")
             return nil
         end
-        setStatus("Nothing on the list, hopping at random...")
+        setStatus("Nothing on the list matches your filters, hopping at random...")
     end
     CONFIG.JOIN_FROM_API = false
     return pickRandomServer(placeId)
@@ -2006,7 +2083,13 @@ local function gameJoin(jobId)
             remote:FireServer("teleport", jobId)
         end)
         print("[Next Joiner] __ServerBrowser answered:", ok, tostring(res))
-        if not ok and onTeleportRefused then onTeleportRefused(nil, "server browser: " .. tostring(res)) end
+        local text = tostring(res):lower()
+        if not ok then
+            if onTeleportRefused then onTeleportRefused(nil, "server browser: " .. tostring(res)) end
+        elseif res == false or text:find("full") or text:find("not found") or text:find("invalid") or text:find("unable") then
+            -- the game answered, but with a refusal
+            if onTeleportRefused then onTeleportRefused(nil, text:find("full") and "server full" or ("server browser: " .. tostring(res))) end
+        end
     end)
     return true
 end
@@ -2039,8 +2122,13 @@ end
 
 -- the first fruit on this server that matches what the user asked for
 local function findFruit()
+    local want = CONFIG.JOIN_TARGET_FRUIT:lower()
     for _, info in pairs(Fruits) do
-        if info.bb and (not CONFIG.JOIN_GOOD_ONLY or info.good) then return info end
+        if info.bb and (not CONFIG.JOIN_GOOD_ONLY or info.good) then
+            if want == "" then return info end
+            local hay = (info.name .. " " .. info.tier .. " " .. tostring(info.island)):lower()
+            if hay:find(want, 1, true) then return info end
+        end
     end
 end
 
@@ -2048,7 +2136,6 @@ local function finish(text, keepVisited)
     CONFIG.JOIN_MODE = "off"
     CONFIG.JOIN_HOPS = 0
     CONFIG.JOIN_FROM_API = false
-    if not keepVisited then CONFIG.JOIN_VISITED = {} end
     hopping = false
     failStreak, cooldownUntil, lastTried, tokenFailures = 0, 0, nil, 0
     hopToken = hopToken + 1
@@ -2082,6 +2169,10 @@ function Joiner.hop()
     if CONFIG.JOIN_MODE ~= "scan" and CONFIG.JOIN_HOPS >= CONFIG.JOIN_MAX_HOPS then
         finish("Stopped after " .. CONFIG.JOIN_MAX_HOPS .. " hops")
         notify("Next Joiner stopped: reached the hop limit")
+        return
+    end
+    if CONFIG.JOIN_MODE ~= "scan" and not CONFIG.JOIN_KEEP_HOPPING and failStreak >= 5 then
+        finish("Couldn't join a server after 5 tries. Click Join to try again")
         return
     end
     hopping = true
@@ -2138,7 +2229,7 @@ function Joiner.hop()
         return
     end
 
-    setStatus("Looking for a server...")
+    setStatus("Scanning...")
     local jobId = pickServer(placeId)
     if not jobId or not running or CONFIG.JOIN_MODE == "off" then
         hopping = false
@@ -2150,16 +2241,13 @@ function Joiner.hop()
     end
 
     CONFIG.JOIN_HOPS = CONFIG.JOIN_HOPS + 1
-    local visited = CONFIG.JOIN_VISITED
-    visited[#visited + 1] = jobId
-    while #visited > 80 do table.remove(visited, 1) end
+    noteVisited(jobId) -- never picked again while it is among the last 20
     Settings.flush() -- the next server reads this file
     queueReload()
 
     lastTried = { jobId = jobId, placeId = placeId, fromApi = CONFIG.JOIN_FROM_API, kind = "hop" }
-    setStatus(("Hop %d%s: joining %s%s..."):format(CONFIG.JOIN_HOPS,
-        CONFIG.JOIN_FROM_API and " (from the list)" or "", seaName(placeId) or "this Sea",
-        useBrowser and " via the game's server browser" or ""))
+    setStatus(("Joining %s...  (%s%s)"):format(jobId:sub(1, 8), seaName(placeId) or "this Sea",
+        CONFIG.JOIN_FROM_API and ", from the list" or ""))
 
     local ok, err = joinServer(jobId, placeId)
     if not ok then
@@ -2241,7 +2329,7 @@ function Joiner.evaluate()
             Joiner.markGone()
             hopAfterDelay()
         end
-    elseif mode == "fruit" then
+    elseif mode == "fruit" or mode == "best" then
         startESP() -- fruit detection has to be running (labels stay hidden if ESP is switched off)
         setStatus("Looking for fruits here...")
         local deadline = tick() + CONFIG.JOIN_FRUIT_WAIT
@@ -2254,8 +2342,8 @@ function Joiner.evaluate()
                 return
             end
             task.wait(0.4)
-        until tick() > deadline or not running or CONFIG.JOIN_MODE ~= "fruit"
-        if running and CONFIG.JOIN_MODE == "fruit" then
+        until tick() > deadline or not running or CONFIG.JOIN_MODE ~= mode
+        if running and CONFIG.JOIN_MODE == mode then
             setStatus("No fruit here, hopping...")
             Joiner.markGone()
             hopAfterDelay()
@@ -2270,6 +2358,41 @@ function Joiner.evaluate()
     end
 end
 
+-- We arrived in a server we clicked Join for: look at it, report, and stop. No more hopping.
+function Joiner.arrived(mode)
+    if mode == "age" then
+        local age = workspace.DistributedGameTime
+        if age < 5 then
+            task.wait(1.5) -- the time can read 0 for a moment right after joining
+            age = workspace.DistributedGameTime
+        end
+        local text = "Joined a server running " .. formatAge(age)
+        if age < CONFIG.JOIN_MIN_HOURS * 3600 then
+            text = text .. " (under " .. CONFIG.JOIN_MIN_HOURS .. "h)"
+            Joiner.markGone()
+        end
+        finish(text .. ". Click Join for another server")
+    elseif mode == "fruit" or mode == "best" then
+        startESP() -- fruit detection has to be running (labels stay hidden if ESP is switched off)
+        setStatus("Looking for fruits here...")
+        local deadline = tick() + CONFIG.JOIN_FRUIT_WAIT
+        local info
+        repeat
+            info = findFruit()
+            if info then break end
+            task.wait(0.4)
+        until tick() > deadline or not running
+        if info then
+            local text = "Fruit server: " .. info.name .. " | " .. info.island
+            finish(text)
+            notify(text)
+        else
+            Joiner.markGone() -- tell the shared list this one is empty
+            finish("No fruit here (it may be gone). Click Join for another server")
+        end
+    end
+end
+
 function Joiner.start(mode)
     if not CONFIG.SAVE_SETTINGS then
         setStatus("Turn on 'Keep settings between servers' first (Settings > Saving)")
@@ -2281,7 +2404,6 @@ function Joiner.start(mode)
     end
     CONFIG.JOIN_MODE = mode
     CONFIG.JOIN_HOPS = 0
-    CONFIG.JOIN_VISITED = {}
     hopping = false
     failStreak, cooldownUntil, lastTried, tokenFailures = 0, 0, nil, 0
     Settings.flush()
@@ -2290,7 +2412,11 @@ function Joiner.start(mode)
     if CONFIG.RELOAD_URL == "" then
         setStatus("Started. Hopping needs autoexecute or a reload link to continue after each hop")
     end
-    task.spawn(Joiner.evaluate)
+    if mode == "best" then
+        task.spawn(Joiner.hop) -- Best server: no need to look at this server first, just go
+    else
+        task.spawn(Joiner.evaluate)
+    end
 end
 
 -- one random hop, no checking (uses the Target Sea chosen in the hub)
@@ -2430,17 +2556,41 @@ onTeleportRefused = function(result, reason)
     -- the server was full, closed or refused us: take it off the list, back off, try another
     if tried and tried.fromApi then Joiner.markGone(tried.jobId, tried.placeId, true) end
     local flooded = result == Enum.TeleportResult.Flooded or result == Enum.TeleportResult.IsTeleporting
-    local wait = startCooldown(flooded and 10 or 0)
-    setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
+    local full = result == Enum.TeleportResult.GameFull or reason:lower():find("full") ~= nil
+    local wait = startCooldown(flooded and 10 or 0, full)
+    if full then
+        setStatus("Server full, trying next...")
+    else
+        setStatus(("Teleport refused (%s). Next try in %ds..."):format(reason, math.ceil(wait)))
+    end
     task.delay(wait, Joiner.hop)
 end
 
 -- Called once at startup: listen for refused teleports
 function Joiner.attach()
+    -- anti-loop memory: what the previous server carried over (queue_on_teleport), plus the server we are in now
+    local carried = env.NEXTHUB_VISITED
+    if type(carried) == "table" then
+        for _, id in ipairs(carried) do
+            if validJobId(id) then noteVisited(id) end
+        end
+    end
+    env.NEXTHUB_VISITED = nil
+    noteVisited(game.JobId)
+    Settings.save()
+
     Conns.add("joiner", TeleportService.TeleportInitFailed:Connect(function(plr, result, msg)
         if plr ~= player then return end
         onTeleportRefused(result, tostring(msg or result))
     end))
+end
+
+-- Forget the recent servers, so the joiner may pick them again (the server we are in stays remembered)
+function Joiner.clearHistory()
+    CONFIG.JOIN_VISITED = {}
+    noteVisited(game.JobId)
+    Settings.save()
+    setStatus("Recent servers forgotten")
 end
 
 -- Remember which PlaceId this Sea really uses, so a wrong ID in CONFIG can never break hopping
@@ -2479,7 +2629,14 @@ function Joiner.resume()
             return
         end
 
-        if CONFIG.JOIN_MODE ~= "off" then Joiner.evaluate() end
+        local mode = CONFIG.JOIN_MODE
+        if mode == "scan" or CONFIG.JOIN_KEEP_HOPPING then
+            -- scanner accounts (and "keep hopping") carry on to the next server
+            if mode ~= "off" then Joiner.evaluate() end
+        elseif mode == "age" or mode == "fruit" or mode == "best" then
+            -- one click = one join: look at this server, report, and stop
+            Joiner.arrived(mode)
+        end
     end)
 end
 
@@ -3228,19 +3385,25 @@ local function buildHub()
             setStatus("Job ID copied")
         end)
 
+        local bestBtn = addAction("Joiner", "🏆", "Best server",
+            "Joins the newest listed server that matches your filters; tries the next one if it fails", "Go", function()
+                if CONFIG.JOIN_MODE == "best" then Joiner.stop("Stopped") else Joiner.start("best") end
+            end)
         local ageBtn, _, ageTitle = addAction("Joiner", "⏳", "Join " .. CONFIG.JOIN_MIN_HOURS .. "hr server",
             "Hops until a server has been running that long", "Start", function()
                 if CONFIG.JOIN_MODE == "age" then Joiner.stop("Stopped") else Joiner.start("age") end
             end)
         local fruitBtn = addAction("Joiner", "🍎", "Join fruit server",
-            "Goes to a listed fruit server (or hops until it finds one)", "Start", function()
+            "Joins a listed fruit server (one click joins one server)", "Start", function()
                 if CONFIG.JOIN_MODE == "fruit" then Joiner.stop("Stopped") else Joiner.start("fruit") end
             end)
         local _2, statusDesc = addRow("Joiner", "📡", "Status", Joiner.status, 0)
 
+        local histDesc -- the "Recent servers" row, created below
         local scanBtn -- created further down, in the scanner section
         local function paintButtons()
             local m = CONFIG.JOIN_MODE
+            bestBtn.Text = (m == "best") and "Stop" or "Go"
             ageBtn.Text = (m == "age") and "Stop" or "Start"
             fruitBtn.Text = (m == "fruit") and "Stop" or "Start"
             if scanBtn then scanBtn.Text = (m == "scan") and "Stop" or "Start" end
@@ -3260,22 +3423,44 @@ local function buildHub()
                 sea and ("Sea " .. sea) or "Unknown Sea",
                 browserRemote() and "server browser found" or "no server browser",
                 formatAge(workspace.DistributedGameTime), #Players:GetPlayers(), Players.MaxPlayers)
+            if histDesc then
+                histDesc.Text = ("%d of the last %d servers remembered. They are never rejoined"):format(
+                    #CONFIG.JOIN_VISITED, CONFIG.JOIN_VISITED_MAX)
+            end
         end)
 
-        addSection("Joiner", "OPTIONS")
-        addSegment("Joiner", "🌊", "Target Sea", "Where to hop: Here (this Sea), or Sea 1, 2 or 3",
+        addSection("Joiner", "RECENT SERVERS")
+        local _3
+        _3, histDesc = addRow("Joiner", "🕘", "Visited history", "", 0)
+        addAction("Joiner", "🧹", "Forget recent servers", "Lets the joiner pick them again", "Clear", function()
+            Joiner.clearHistory()
+        end)
+
+        addSection("Joiner", "FILTERS")
+        addSegment("Joiner", "🌊", "Target Sea", "Where to join: Here (this Sea), or Sea 1, 2 or 3",
             { "Here", "1", "2", "3" },
             function() return CONFIG.JOIN_SEA == 0 and "Here" or tostring(CONFIG.JOIN_SEA) end,
             function(v) CONFIG.JOIN_SEA = (v == "Here") and 0 or tonumber(v) end)
-        addStepper("Joiner", "🕓", "Minimum server age", "Hours the server must have been running",
+        addInput("Joiner", "🍇", "Target fruit", "A fruit name, rarity or island. Blank = any",
+            function() return CONFIG.JOIN_TARGET_FRUIT end,
+            function(v) CONFIG.JOIN_TARGET_FRUIT = v:sub(1, 30) end, "e.g. Kitsune or Mythical")
+        addStepper("Joiner", "👥", "Max players", "Skip servers with more players than this. 0 = any",
+            function() return CONFIG.JOIN_MAX_PLAYERS end,
+            function(v) CONFIG.JOIN_MAX_PLAYERS = v end, 1, 0, 30)
+        addStepper("Joiner", "🕒", "Max report age", "Ignore listed servers reported longer ago than this (seconds). 0 = any",
+            function() return CONFIG.JOIN_MAX_REPORT_AGE end,
+            function(v) CONFIG.JOIN_MAX_REPORT_AGE = v end, 15, 0, 600)
+        addToggle("Joiner", "⭐", "Only good fruits", "Only Mythical or Legendary fruits count",
+            function() return CONFIG.JOIN_GOOD_ONLY end,
+            function(v) CONFIG.JOIN_GOOD_ONLY = v end)
+        addStepper("Joiner", "🕓", "Minimum server age", "Hours a server must have been running (Join 4hr server)",
             function() return CONFIG.JOIN_MIN_HOURS end,
             function(v)
                 CONFIG.JOIN_MIN_HOURS = v
                 ageTitle.Text = "Join " .. v .. "hr server"
             end, 1, 1, 24)
-        addToggle("Joiner", "⭐", "Only good fruits", "Fruit hunting stops only for Mythical or Legendary fruits",
-            function() return CONFIG.JOIN_GOOD_ONLY end,
-            function(v) CONFIG.JOIN_GOOD_ONLY = v end)
+
+        addSection("Joiner", "OPTIONS")
         addStepper("Joiner", "⏱", "Hop delay", "Seconds to wait before each hop",
             function() return CONFIG.JOIN_HOP_DELAY end,
             function(v) CONFIG.JOIN_HOP_DELAY = v end, 1, 1, 10)
@@ -3310,6 +3495,10 @@ local function buildHub()
             function(v) CONFIG.SCAN_AGE_HOURS = v end, 1, 1, 24)
         paintButtons()
 
+        addToggle("Joiner", "♾", "Keep hopping until a match",
+            "Off: one Join click joins one server. On: it hops on and on until it finds a match",
+            function() return CONFIG.JOIN_KEEP_HOPPING end,
+            function(v) CONFIG.JOIN_KEEP_HOPPING = v end)
         addToggle("Joiner", "🧭", "Use the game's server browser",
             "Joins through the game itself, so no teleport token is needed",
             function() return CONFIG.JOIN_USE_BROWSER end,

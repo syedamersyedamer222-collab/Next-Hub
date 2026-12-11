@@ -25,17 +25,17 @@ local player = Players.LocalPlayer
 -- Theme
 --------------------------------------------------------------------------------
 local THEME = {
-    Window = Color3.fromRGB(10, 11, 13),
-    Header = Color3.fromRGB(17, 18, 21),
-    Card = Color3.fromRGB(20, 21, 24),
-    CardStroke = Color3.fromRGB(49, 52, 58),
-    Row = Color3.fromRGB(27, 28, 32),
-    RowHover = Color3.fromRGB(37, 39, 44),
-    Input = Color3.fromRGB(13, 14, 17),
-    Accent = Color3.fromRGB(190, 196, 205),
-    AccentSoft = Color3.fromRGB(43, 46, 52),
-    AccentBorder = Color3.fromRGB(145, 152, 163),
-    Lavender = Color3.fromRGB(218, 222, 229),
+    Window = Color3.fromRGB(24, 24, 29),
+    Header = Color3.fromRGB(20, 20, 25),
+    Card = Color3.fromRGB(13, 13, 16),
+    CardStroke = Color3.fromRGB(44, 44, 52),
+    Row = Color3.fromRGB(26, 26, 32),
+    RowHover = Color3.fromRGB(36, 36, 44),
+    Input = Color3.fromRGB(18, 18, 23),
+    Accent = Color3.fromRGB(248, 248, 252),
+    AccentSoft = Color3.fromRGB(46, 46, 56),
+    AccentBorder = Color3.fromRGB(212, 212, 222),
+    Lavender = Color3.fromRGB(212, 212, 222),
     Text = Color3.fromRGB(240, 241, 244),
     Muted = Color3.fromRGB(157, 162, 172),
     LabelOff = Color3.fromRGB(180, 184, 192),
@@ -43,8 +43,8 @@ local THEME = {
     Green = Color3.fromRGB(52, 211, 153),
     Amber = Color3.fromRGB(251, 191, 36),
     Red = Color3.fromRGB(248, 113, 113),
-    ToggleOff = Color3.fromRGB(48, 50, 56),
-    KnobOff = Color3.fromRGB(145, 150, 159),
+    ToggleOff = Color3.fromRGB(48, 50, 58),
+    KnobOff = Color3.fromRGB(160, 162, 172),
 }
 for k, v in pairs(Env.Theme or {}) do THEME[k] = v end
 
@@ -61,8 +61,8 @@ local ICONS = {
     Home = "", ESP = "", Teleport = "", Farm = "", ["Sub Farm"] = "", ["Sea Event"] = "",
     Player = "", ["Dragon Update"] = "", Dungeon = "", Trials = "", Travel = "",
     ["Tiktok Shop"] = "", Misc = "", Webhook = "", Settings = "",
-    Search = "S", Save = "D", Users = "U", Gear = "SET", Pin = "", Eye = "", Clock = "",
-    Shield = "", Crown = "", Discord = "", TikTok = "", Grid = "", Pulse = "", Chevron = ">",
+    Search = "⌕", Save = "▣", Users = "♧", Gear = "⚙", Pin = "⌖", Eye = "◉", Clock = "◷",
+    Shield = "⬡", Crown = "♛", Discord = "◉", TikTok = "♪", Grid = "▦", Pulse = "∿", Chevron = "›",
 }
 for k, v in pairs(Env.Icons or {}) do ICONS[k] = v end
 
@@ -237,7 +237,11 @@ function Hub.new(opts)
         Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
     corner(root, 16)
     stroke(root, THEME.CardStroke, 1.5, 0.15)
-    new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(29, 31, 36), Color3.fromRGB(13, 14, 17)) }, root)
+    new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(24, 24, 29), Color3.fromRGB(16, 16, 20)) }, root)
+    -- faint honeycomb texture, kept behind all content
+    local hexLayer = new("Frame", { Name = "HexTexture", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        ClipsDescendants = true, ZIndex = 0 }, root)
+    corner(hexLayer, 16)
     self.Root = root
     self.BaseScale = fitScale()
     self.Scale = new("UIScale", { Scale = self.BaseScale * 0.94 }, root)
@@ -254,7 +258,7 @@ function Hub.new(opts)
     local header = new("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1, Active = true }, root)
     self.Header = header
 
-    label(header, { Text = self.Title, Font = FONT.Bold, TextSize = 16, Position = UDim2.fromOffset(22, 11),
+    label(header, { Text = self.Title, Font = FONT.Bold, TextSize = 17, Position = UDim2.fromOffset(22, 10),
         Size = UDim2.fromOffset(190, 24) })
     local sub = label(header, { Font = FONT.Regular, TextSize = 10, Position = UDim2.fromOffset(22, 35),
         Size = UDim2.fromOffset(190, 18), RichText = true })
@@ -470,9 +474,10 @@ function Hub:AddTab(name, opts)
     self.TabByName[name] = tab
 
     if not tab.Hidden then
-        local glyph = ""
+        local glyphs = { Home="⌂", ESP="◎", Collect="⇩", Teleport="⇧", Farm="⌁", ["Sub Farm"]="⌁", ["Sea Event"]="≈", Player="♙", ["Dragon Update"]="◇", Dungeon="▦", Trials="✧", Travel="➜", ["Tiktok Shop"]="♪", Misc="⋯", Webhook="↗" }
+        local glyph = glyphs[name] or "·"
         local pill = new("TextButton", { Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X,
-            BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = glyph .. name, Font = FONT.Medium,
+            BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = glyph .. "  " .. name, Font = FONT.Medium,
             TextSize = 12, TextColor3 = THEME.Muted, AutoButtonColor = false, LayoutOrder = #self.Tabs }, self.TabStrip)
         corner(pill, 10)
         new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, pill)
@@ -505,7 +510,7 @@ function Hub:SelectTab(name)
         if t.Pill then
             local on = (t == tab)
             tween(t.Pill, { BackgroundTransparency = on and 0.08 or 1, TextColor3 = on and THEME.Text or THEME.Muted }, 0.24)
-            tween(t.Ring, { Transparency = on and 0.55 or 1 }, 0.24)
+            tween(t.Ring, { Transparency = on and 0.18 or 1 }, 0.24)
             tween(t.Bar, { BackgroundTransparency = on and 0 or 1,
                 Size = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(0, 2) }, 0.24)
         end
@@ -538,7 +543,7 @@ end
 --------------------------------------------------------------------------------
 -- SECTION CONTROLS
 --------------------------------------------------------------------------------
--- a pill switch: purple track + white knob when ON, dark track + muted knob when OFF
+-- a pill switch: crisp white track + obsidian knob when ON, dark track + muted knob when OFF
 local function makeSwitch(parent, state, w, h)
     w, h = w or 46, h or 24
     local sw = new("TextButton", { Size = UDim2.fromOffset(w, h), Text = "", AutoButtonColor = false,
@@ -547,13 +552,13 @@ local function makeSwitch(parent, state, w, h)
     local ring = stroke(sw, THEME.AccentBorder, 1, state and 0.4 or 0.8)
     local k = h - 6
     local knob = new("Frame", { Size = UDim2.fromOffset(k, k), AnchorPoint = Vector2.new(0, 0.5), BorderSizePixel = 0,
-        BackgroundColor3 = state and Color3.new(1, 1, 1) or THEME.KnobOff,
+        BackgroundColor3 = state and Color3.fromRGB(12, 12, 16) or THEME.KnobOff,
         Position = state and UDim2.new(1, -(k + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0) }, sw)
     corner(knob, k / 2)
     local function set(on, animate)
         local pos = on and UDim2.new(1, -(k + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
         local track = on and THEME.Accent or THEME.ToggleOff
-        local knobColor = on and Color3.new(1, 1, 1) or THEME.KnobOff
+        local knobColor = on and Color3.fromRGB(12, 12, 16) or THEME.KnobOff
         if animate then
             tween(sw, { BackgroundColor3 = track }, 0.2)
             tween(knob, { Position = pos, BackgroundColor3 = knobColor }, 0.2, Enum.EasingStyle.Quint)
@@ -835,7 +840,7 @@ function Section:Input(o)
     new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, box)
 
     local confirm = new("TextButton", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -10), Size = UDim2.fromOffset(86, 30),
-        BackgroundColor3 = THEME.Accent, Text = "Confirm", Font = FONT.Bold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1),
+        BackgroundColor3 = THEME.Accent, Text = "Confirm", Font = FONT.Bold, TextSize = 12, TextColor3 = Color3.fromRGB(12, 12, 16),
         AutoButtonColor = false }, row)
     corner(confirm, 9)
     local clear = new("TextButton", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -106, 1, -10), Size = UDim2.fromOffset(72, 30),
@@ -843,7 +848,7 @@ function Section:Input(o)
         AutoButtonColor = false }, row)
     corner(clear, 9)
     stroke(clear, THEME.CardStroke, 1, 0.2)
-    self.Hub:_hover(confirm, "BackgroundColor3", THEME.Accent, Color3.fromRGB(132, 92, 255))
+    self.Hub:_hover(confirm, "BackgroundColor3", THEME.Accent, Color3.fromRGB(220, 220, 228))
     self.Hub:_hover(clear, "BackgroundColor3", THEME.Input, THEME.AccentSoft)
     self.Hub:_bind(confirm.MouseButton1Click, function() safe(o.OnConfirm, box.Text) end)
     self.Hub:_bind(clear.MouseButton1Click, function()
@@ -1093,7 +1098,7 @@ function Hub:_buildHome()
     -- the cursive title is a picture; a brush-style font stands in until it has loaded
     local titleFallback = label(banner, { RichText = true, Font = FONT.Black, TextSize = 22, Rotation = 0,
         Position = UDim2.fromOffset(18, 10), Size = UDim2.fromOffset(330, 42),
-        Text = '<font color="rgb(176,148,255)">NEXT</font> <font color="rgb(244,241,252)">GENERATION</font>' })
+        Text = '<font color="rgb(248,248,252)">NEXT</font> <font color="rgb(212,212,222)">GENERATION</font>' })
     local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(300, 38), BackgroundTransparency = 1,
         ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit }, banner)
     loadImage("nh_title_v1.png", ASSETS.Title, function(id)

@@ -25,26 +25,26 @@ local player = Players.LocalPlayer
 -- Theme
 --------------------------------------------------------------------------------
 local THEME = {
-    Window = Color3.fromRGB(12, 6, 26),
-    Header = Color3.fromRGB(22, 10, 48),
-    Card = Color3.fromRGB(17, 10, 36),
-    CardStroke = Color3.fromRGB(52, 34, 104),
-    Row = Color3.fromRGB(23, 15, 48),
-    RowHover = Color3.fromRGB(31, 21, 64),
-    Input = Color3.fromRGB(11, 6, 24),
-    Accent = Color3.fromRGB(108, 58, 255),
-    AccentSoft = Color3.fromRGB(74, 42, 168),
-    AccentBorder = Color3.fromRGB(132, 96, 255),
-    Lavender = Color3.fromRGB(172, 146, 255),
-    Text = Color3.fromRGB(240, 236, 255),
-    Muted = Color3.fromRGB(150, 138, 196),
-    LabelOff = Color3.fromRGB(184, 166, 240),
-    Dim = Color3.fromRGB(112, 100, 156),
+    Window = Color3.fromRGB(10, 11, 13),
+    Header = Color3.fromRGB(17, 18, 21),
+    Card = Color3.fromRGB(20, 21, 24),
+    CardStroke = Color3.fromRGB(49, 52, 58),
+    Row = Color3.fromRGB(27, 28, 32),
+    RowHover = Color3.fromRGB(37, 39, 44),
+    Input = Color3.fromRGB(13, 14, 17),
+    Accent = Color3.fromRGB(190, 196, 205),
+    AccentSoft = Color3.fromRGB(43, 46, 52),
+    AccentBorder = Color3.fromRGB(145, 152, 163),
+    Lavender = Color3.fromRGB(218, 222, 229),
+    Text = Color3.fromRGB(240, 241, 244),
+    Muted = Color3.fromRGB(157, 162, 172),
+    LabelOff = Color3.fromRGB(180, 184, 192),
+    Dim = Color3.fromRGB(112, 117, 126),
     Green = Color3.fromRGB(52, 211, 153),
     Amber = Color3.fromRGB(251, 191, 36),
     Red = Color3.fromRGB(248, 113, 113),
-    ToggleOff = Color3.fromRGB(30, 24, 52),
-    KnobOff = Color3.fromRGB(152, 130, 204),
+    ToggleOff = Color3.fromRGB(48, 50, 56),
+    KnobOff = Color3.fromRGB(145, 150, 159),
 }
 for k, v in pairs(Env.Theme or {}) do THEME[k] = v end
 
@@ -56,12 +56,13 @@ local FONT = {
 }
 
 -- Icons are plain glyphs. To use real icon images, pass Env.Icons = { Home = "rbxassetid://123", ... }
+-- Monochrome text glyphs: intentionally no emoji so the UI stays consistent on mobile.
 local ICONS = {
-    Home = "🏠", ESP = "👁", Teleport = "🛰", Farm = "🌾", ["Sub Farm"] = "⚔", ["Sea Event"] = "⛵",
-    Player = "👤", ["Dragon Update"] = "🐉", Dungeon = "🗝", Trials = "🌀", Travel = "🧭",
-    ["Tiktok Shop"] = "🛒", Misc = "🧩", Webhook = "🔗", Settings = "⚙",
-    Search = "🔍", Save = "💾", Users = "👥", Gear = "⚙", Pin = "📌", Eye = "👁", Clock = "⏱",
-    Shield = "🛡", Crown = "♛", Discord = "💬", TikTok = "🎵", Grid = "▦", Pulse = "〰", Chevron = "›",
+    Home = "⌂", ESP = "◎", Teleport = "↗", Farm = "⌁", ["Sub Farm"] = "⚔", ["Sea Event"] = "≈",
+    Player = "◉", ["Dragon Update"] = "◇", Dungeon = "▣", Trials = "◌", Travel = "⇢",
+    ["Tiktok Shop"] = "▤", Misc = "⋯", Webhook = "⌁", Settings = "⚙",
+    Search = "⌕", Save = "▣", Users = "◉", Gear = "⚙", Pin = "◆", Eye = "◎", Clock = "◷",
+    Shield = "⬡", Crown = "♜", Discord = "◍", TikTok = "♪", Grid = "▦", Pulse = "∿", Chevron = "›",
 }
 for k, v in pairs(Env.Icons or {}) do ICONS[k] = v end
 
@@ -236,7 +237,7 @@ function Hub.new(opts)
         Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
     corner(root, 18)
     stroke(root, THEME.CardStroke, 1.5, 0.15)
-    new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(28, 12, 60), Color3.fromRGB(10, 5, 22)) }, root)
+    new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(29, 31, 36), Color3.fromRGB(13, 14, 17)) }, root)
     self.Root = root
     self.BaseScale = fitScale()
     self.Scale = new("UIScale", { Scale = self.BaseScale * 0.94 }, root)
@@ -257,9 +258,9 @@ function Hub.new(opts)
         Size = UDim2.fromOffset(190, 24) })
     local sub = label(header, { Font = FONT.Regular, TextSize = 12, Position = UDim2.fromOffset(22, 36),
         Size = UDim2.fromOffset(190, 18), RichText = true })
-    sub.Text = ('<font color="rgb(176,150,255)">Blox Fruit</font><font color="rgb(120,108,170)"> · </font>'
-        .. '<font color="rgb(52,211,153)">v.1.0</font><font color="rgb(120,108,170)"> · </font>'
-        .. '<font color="rgb(150,138,196)">%s</font>'):format(os.date("%A"))
+    sub.Text = ('<font color="rgb(220,224,232)">Blox Fruit</font><font color="rgb(130,135,145)"> · </font>'
+        .. '<font color="rgb(52,211,153)">v.1.0</font><font color="rgb(130,135,145)"> · </font>'
+        .. '<font color="rgb(157,162,172)">%s</font>'):format(os.date("%A"))
 
     self.TabStrip = new("ScrollingFrame", { Position = UDim2.fromOffset(214, 13), Size = UDim2.fromOffset(318, 38),
         BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(),
@@ -527,8 +528,9 @@ function Hub:SelectTab(name)
         for _, t in ipairs(self.Tabs) do
             if t ~= tab then t.Group.Visible = false end
         end
-        tab.Group.Position = UDim2.fromOffset(0, 0)
+        tab.Group.Position = UDim2.fromOffset(0, 7)
         tab.Group.Visible = true
+        tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.20, Enum.EasingStyle.Quart)
         self:_applySearch()
     end)
 end
@@ -678,7 +680,7 @@ function Section:Slider(o)
     stroke(track, THEME.CardStroke, 1, 0.3)
     local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = THEME.Accent, BorderSizePixel = 0 }, track)
     corner(fill, 5)
-    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(70, 36, 190), Color3.fromRGB(128, 84, 255)) }, fill)
+    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(125, 131, 142), Color3.fromRGB(205, 210, 220)) }, fill)
     local thumb = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, 0, 0.5, 0),
         BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 3 }, track)
     corner(thumb, 9)

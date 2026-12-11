@@ -52,21 +52,21 @@ local FONT = {
     Regular = Enum.Font.Gotham,
     Medium = Enum.Font.GothamMedium,
     Bold = Enum.Font.GothamBold,
-    Black = Enum.Font.GothamBlack,
+    Black = Enum.Font.GothamBold,
 }
 
 -- Icons are plain glyphs. To use real icon images, pass Env.Icons = { Home = "rbxassetid://123", ... }
 -- Monochrome text glyphs: intentionally no emoji so the UI stays consistent on mobile.
 local ICONS = {
-    Home = "⌂", ESP = "◎", Teleport = "↗", Farm = "⌁", ["Sub Farm"] = "⚔", ["Sea Event"] = "≈",
-    Player = "◉", ["Dragon Update"] = "◇", Dungeon = "▣", Trials = "◌", Travel = "⇢",
-    ["Tiktok Shop"] = "▤", Misc = "⋯", Webhook = "⌁", Settings = "⚙",
-    Search = "⌕", Save = "▣", Users = "◉", Gear = "⚙", Pin = "◆", Eye = "◎", Clock = "◷",
-    Shield = "⬡", Crown = "♜", Discord = "◍", TikTok = "♪", Grid = "▦", Pulse = "∿", Chevron = "›",
+    Home = "", ESP = "", Teleport = "", Farm = "", ["Sub Farm"] = "", ["Sea Event"] = "",
+    Player = "", ["Dragon Update"] = "", Dungeon = "", Trials = "", Travel = "",
+    ["Tiktok Shop"] = "", Misc = "", Webhook = "", Settings = "",
+    Search = "S", Save = "D", Users = "U", Gear = "SET", Pin = "", Eye = "", Clock = "",
+    Shield = "", Crown = "", Discord = "", TikTok = "", Grid = "", Pulse = "", Chevron = ">",
 }
 for k, v in pairs(Env.Icons or {}) do ICONS[k] = v end
 
-local BASE_W, BASE_H = 760, 440
+local BASE_W, BASE_H = 860, 500
 
 --------------------------------------------------------------------------------
 -- Small helpers
@@ -235,7 +235,7 @@ function Hub.new(opts)
     -- root window: use a regular Frame for compatibility with executors that mishandle CanvasGroup
     local root = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
-    corner(root, 18)
+    corner(root, 16)
     stroke(root, THEME.CardStroke, 1.5, 0.15)
     new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(29, 31, 36), Color3.fromRGB(13, 14, 17)) }, root)
     self.Root = root
@@ -254,15 +254,15 @@ function Hub.new(opts)
     local header = new("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1, Active = true }, root)
     self.Header = header
 
-    label(header, { Text = self.Title, Font = FONT.Black, TextSize = 18, Position = UDim2.fromOffset(22, 11),
+    label(header, { Text = self.Title, Font = FONT.Bold, TextSize = 16, Position = UDim2.fromOffset(22, 11),
         Size = UDim2.fromOffset(190, 24) })
-    local sub = label(header, { Font = FONT.Regular, TextSize = 12, Position = UDim2.fromOffset(22, 36),
+    local sub = label(header, { Font = FONT.Regular, TextSize = 10, Position = UDim2.fromOffset(22, 35),
         Size = UDim2.fromOffset(190, 18), RichText = true })
     sub.Text = ('<font color="rgb(220,224,232)">Blox Fruit</font><font color="rgb(130,135,145)"> · </font>'
         .. '<font color="rgb(52,211,153)">v.1.0</font><font color="rgb(130,135,145)"> · </font>'
         .. '<font color="rgb(157,162,172)">%s</font>'):format(os.date("%A"))
 
-    self.TabStrip = new("ScrollingFrame", { Position = UDim2.fromOffset(214, 13), Size = UDim2.fromOffset(318, 38),
+    self.TabStrip = new("ScrollingFrame", { Position = UDim2.fromOffset(214, 13), Size = UDim2.fromOffset(410, 38),
         BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(),
         AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X,
         ClipsDescendants = true }, header)
@@ -270,7 +270,7 @@ function Hub.new(opts)
         VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, self.TabStrip)
 
     -- search bar (replaces the tab strip while it is open)
-    local searchFrame = new("Frame", { Position = UDim2.fromOffset(214, 16), Size = UDim2.fromOffset(318, 32),
+    local searchFrame = new("Frame", { Position = UDim2.fromOffset(214, 16), Size = UDim2.fromOffset(410, 32),
         BackgroundColor3 = THEME.Input, Visible = false }, header)
     corner(searchFrame, 10)
     stroke(searchFrame, THEME.AccentBorder, 1, 0.45)
@@ -291,14 +291,14 @@ function Hub.new(opts)
         self:_hover(b, "BackgroundColor3", THEME.Row, THEME.RowHover)
         return b
     end
-    local btnSearch = iconButton(ICONS.Search, 540)
-    local btnSave = iconButton(ICONS.Save, 576)
-    local btnUsers = iconButton(ICONS.Users, 612)
-    local btnGear = iconButton(ICONS.Gear, 648)
-    local btnMin = new("TextButton", { Position = UDim2.fromOffset(690, 17), Size = UDim2.fromOffset(28, 30),
+    local btnSearch = iconButton(ICONS.Search, 632)
+    local btnSave = iconButton(ICONS.Save, 668)
+    local btnUsers = iconButton(ICONS.Users, 704)
+    local btnGear = iconButton(ICONS.Gear, 740)
+    local btnMin = new("TextButton", { Position = UDim2.fromOffset(782, 17), Size = UDim2.fromOffset(28, 30),
         BackgroundTransparency = 1, Text = "—", TextSize = 15, TextColor3 = THEME.Muted, Font = FONT.Bold,
         AutoButtonColor = false }, header)
-    local btnClose = new("TextButton", { Position = UDim2.fromOffset(722, 17), Size = UDim2.fromOffset(28, 30),
+    local btnClose = new("TextButton", { Position = UDim2.fromOffset(814, 17), Size = UDim2.fromOffset(28, 30),
         BackgroundTransparency = 1, Text = "×", TextSize = 22, TextColor3 = THEME.Muted, Font = FONT.Bold,
         AutoButtonColor = false }, header)
     self:_hover(btnMin, "TextColor3", THEME.Muted, THEME.Text)
@@ -347,7 +347,7 @@ end
 -- draggable round button: a tap opens or hides the window
 function Hub:_buildFab()
     local fab = new("TextButton", { Name = "NextHubToggle", Size = UDim2.fromOffset(48, 48),
-        Position = UDim2.new(0, 14, 0.5, -24), BackgroundColor3 = THEME.Window, Text = "N", TextColor3 = THEME.Lavender,
+        Position = UDim2.new(0, 14, 0.5, -24), BackgroundColor3 = THEME.Window, Text = "NH", TextColor3 = THEME.Lavender,
         Font = FONT.Black, TextSize = 20, AutoButtonColor = false, ZIndex = 50 }, self.Gui)
     corner(fab, 24)
     stroke(fab, THEME.Accent, 2, 0.05)
@@ -446,7 +446,7 @@ end
 function Hub:AddTab(name, opts)
     opts = opts or {}
     local tab = setmetatable({ Hub = self, Name = name, Hidden = opts.Hidden == true,
-        Icon = opts.Icon or ICONS[name] or "◆", Counter = 0 }, Tab)
+        Icon = opts.Icon or ICONS[name] or "", Counter = 0 }, Tab)
 
     local group = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
         Visible = false }, self.Body)
@@ -470,10 +470,10 @@ function Hub:AddTab(name, opts)
     self.TabByName[name] = tab
 
     if not tab.Hidden then
-        local glyph = isImageIcon(tab.Icon) and "" or (tab.Icon .. "  ")
+        local glyph = ""
         local pill = new("TextButton", { Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X,
             BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = glyph .. name, Font = FONT.Medium,
-            TextSize = 13, TextColor3 = THEME.Muted, AutoButtonColor = false, LayoutOrder = #self.Tabs }, self.TabStrip)
+            TextSize = 12, TextColor3 = THEME.Muted, AutoButtonColor = false, LayoutOrder = #self.Tabs }, self.TabStrip)
         corner(pill, 10)
         new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, pill)
         local ring = stroke(pill, THEME.AccentBorder, 1, 1)
@@ -504,10 +504,10 @@ function Hub:SelectTab(name)
     for _, t in ipairs(self.Tabs) do
         if t.Pill then
             local on = (t == tab)
-            tween(t.Pill, { BackgroundTransparency = on and 0.15 or 1, TextColor3 = on and THEME.Text or THEME.Muted }, 0.2)
-            tween(t.Ring, { Transparency = on and 0.35 or 1 }, 0.2)
+            tween(t.Pill, { BackgroundTransparency = on and 0.08 or 1, TextColor3 = on and THEME.Text or THEME.Muted }, 0.24)
+            tween(t.Ring, { Transparency = on and 0.55 or 1 }, 0.24)
             tween(t.Bar, { BackgroundTransparency = on and 0 or 1,
-                Size = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(0, 2) }, 0.2)
+                Size = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(0, 2) }, 0.24)
         end
     end
 
@@ -530,7 +530,7 @@ function Hub:SelectTab(name)
         end
         tab.Group.Position = UDim2.fromOffset(0, 7)
         tab.Group.Visible = true
-        tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.20, Enum.EasingStyle.Quart)
+        tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.28, Enum.EasingStyle.Quint)
         self:_applySearch()
     end)
 end
@@ -571,19 +571,16 @@ function Tab:Section(side, title, icon)
     if not col then error("this tab has no columns") end
     self.Counter = self.Counter + 1
     local card = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = THEME.Card,
-        BackgroundTransparency = 0.12, BorderSizePixel = 0, LayoutOrder = self.Counter }, col)
-    corner(card, 14)
+        BackgroundTransparency = 0.02, BorderSizePixel = 0, LayoutOrder = self.Counter }, col)
+    corner(card, 12)
     stroke(card, THEME.CardStroke, 1, 0.4)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 10),
-        PaddingBottom = UDim.new(0, 10) }, card)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 9),
+        PaddingBottom = UDim.new(0, 9) }, card)
     new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, card)
 
     local head = new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, LayoutOrder = 0 }, card)
-    local box = new("Frame", { Size = UDim2.fromOffset(30, 30), BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 0.5 }, head)
-    corner(box, 9)
-    makeIcon(box, icon or "◆", 30, THEME.Lavender)
-    label(head, { Text = title, Font = FONT.Bold, TextSize = 14, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -42, 0, 30) })
-    new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 42, 1, -2), Size = UDim2.new(1, -42, 0, 1),
+    label(head, { Text = title, Font = FONT.Bold, TextSize = 12, Position = UDim2.fromOffset(2, 0), Size = UDim2.new(1, -4, 0, 30) })
+    new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -2), Size = UDim2.new(1, -12, 0, 1),
         BackgroundColor3 = THEME.AccentBorder, BackgroundTransparency = 0.45, BorderSizePixel = 0 }, head)
 
     return setmetatable({ Hub = self.Hub, Tab = self, Body = card, Counter = 0 }, Section)
@@ -604,12 +601,12 @@ function Section:_row(text, desc, opts)
     if opts.Button then row.Text, row.AutoButtonColor = "", false end
     corner(row, 11)
     local rightW = opts.RightW or 0
-    local title = label(row, { Text = text, Font = FONT.Bold, TextSize = 13, TextColor3 = opts.TitleColor or THEME.Text,
+    local title = label(row, { Text = text, Font = FONT.Bold, TextSize = 12, TextColor3 = opts.TitleColor or THEME.Text,
         Position = UDim2.fromOffset(14, hasDesc and 9 or 0), Size = UDim2.new(1, -(28 + rightW), 0, hasDesc and 18 or h),
         TextTruncate = Enum.TextTruncate.AtEnd })
     local d
     if hasDesc then
-        d = label(row, { Text = desc, Font = FONT.Regular, TextSize = 11, TextColor3 = THEME.Muted,
+        d = label(row, { Text = desc, Font = FONT.Regular, TextSize = 10, TextColor3 = THEME.Muted,
             Position = UDim2.fromOffset(14, 28), Size = UDim2.new(1, -(28 + rightW), 0, 26), TextWrapped = true,
             TextYAlignment = Enum.TextYAlignment.Top })
     end
@@ -875,7 +872,7 @@ function Section:Info(o)
         PaddingBottom = UDim.new(0, 10) }, row)
     new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, row)
     label(row, { Text = o.Label or "", Font = FONT.Bold, TextSize = 13, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
-    local body = label(row, { Text = o.Text or "", Font = FONT.Regular, TextSize = 11, TextColor3 = THEME.Muted,
+    local body = label(row, { Text = o.Text or "", Font = FONT.Regular, TextSize = 10, TextColor3 = THEME.Muted,
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
         TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2 })
     return { Row = row, SetText = function(t) body.Text = tostring(t) end }
@@ -1013,7 +1010,7 @@ function Hub:_buildHome()
     -- left column: Player Info + Credits
     ----------------------------------------------------------------------------
     local info = homeCard(canvas, 0, 0, 190, 148)
-    cardTitle(info, ICONS.Pin and "👤" or "👤", "Player Info")
+    cardTitle(info, "", "Player Info")
     local eye = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 7), Size = UDim2.fromOffset(26, 24),
         BackgroundTransparency = 1, Text = ICONS.Eye, TextSize = 14, TextColor3 = THEME.Muted, AutoButtonColor = false }, info)
 
@@ -1028,16 +1025,16 @@ function Hub:_buildHome()
     end)
     local nameLabel = label(info, { Text = displayName, Font = FONT.Bold, TextSize = 13, Position = UDim2.fromOffset(64, 38),
         Size = UDim2.fromOffset(96, 20), TextTruncate = Enum.TextTruncate.AtEnd })
-    label(info, { Text = "✔", Font = FONT.Bold, TextSize = 12, TextColor3 = THEME.AccentBorder, Position = UDim2.new(1, -26, 0, 38),
+    label(info, { Text = "", Font = FONT.Bold, TextSize = 12, TextColor3 = THEME.AccentBorder, Position = UDim2.new(1, -26, 0, 38),
         Size = UDim2.fromOffset(16, 20), TextXAlignment = Enum.TextXAlignment.Center })
-    label(info, { Text = ICONS.Crown .. "  Member", Font = FONT.Medium, TextSize = 11, TextColor3 = THEME.Amber,
+    label(info, { Text = "Member", Font = FONT.Medium, TextSize = 11, TextColor3 = THEME.Amber,
         Position = UDim2.fromOffset(64, 62), Size = UDim2.fromOffset(110, 18) })
 
     local function statRow(y, icon, name, color)
         local r = new("Frame", { Position = UDim2.fromOffset(10, y), Size = UDim2.fromOffset(170, 24), BackgroundColor3 = THEME.Row,
             BackgroundTransparency = 0.1, BorderSizePixel = 0 }, info)
         corner(r, 8)
-        label(r, { Text = icon .. "  " .. name, Font = FONT.Medium, TextSize = 11, TextColor3 = THEME.Muted,
+        label(r, { Text = name, Font = FONT.Medium, TextSize = 10, TextColor3 = THEME.Muted,
             Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.5, 0, 1, 0) })
         return label(r, { Text = "", Font = FONT.Bold, TextSize = 11, TextColor3 = color or THEME.Text, TextXAlignment = Enum.TextXAlignment.Right,
             Position = UDim2.new(0.4, 0, 0, 0), Size = UDim2.new(0.6, -8, 1, 0) })
@@ -1073,7 +1070,7 @@ function Hub:_buildHome()
         corner(badge, 10)
         makeIcon(badge, icon, 36, THEME.Lavender)
         label(b, { Text = title, Font = FONT.Bold, TextSize = 13, Position = UDim2.fromOffset(52, 7), Size = UDim2.new(1, -58, 0, 18) })
-        label(b, { Text = sub, Font = FONT.Regular, TextSize = 11, TextColor3 = THEME.Muted, Position = UDim2.fromOffset(52, 25),
+        label(b, { Text = sub, Font = FONT.Regular, TextSize = 10, TextColor3 = THEME.Muted, Position = UDim2.fromOffset(52, 25),
             Size = UDim2.new(1, -58, 0, 16) })
         self:_bind(b.MouseButton1Click, function() safe(callback) end)
     end
@@ -1094,7 +1091,7 @@ function Hub:_buildHome()
     buildHexPattern(banner, 526, 104, 24)
 
     -- the cursive title is a picture; a brush-style font stands in until it has loaded
-    local titleFallback = label(banner, { RichText = true, Font = Enum.Font.PermanentMarker, TextSize = 30, Rotation = -3,
+    local titleFallback = label(banner, { RichText = true, Font = FONT.Black, TextSize = 22, Rotation = 0,
         Position = UDim2.fromOffset(18, 10), Size = UDim2.fromOffset(330, 42),
         Text = '<font color="rgb(176,148,255)">NEXT</font> <font color="rgb(244,241,252)">GENERATION</font>' })
     local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(300, 38), BackgroundTransparency = 1,
@@ -1286,7 +1283,7 @@ local function sec(title, icon, ...) return { Title = title, Icon = icon, Items 
 local STUBS = {
     { Name = "Farm",
         Left = {
-            sec("Main Farm", "◔",
+            sec("Main Farm", "",
                 dd("Weapon", { "Melee", "Sword", "Gun", "Blox Fruit" }, "Melee"),
                 dd("Farm Method", { "Quest", "Nearest", "Bones", "Cake Prince" }, "Quest"),
                 sl("Nearest (Distance)", 100, 5000, 1500),
@@ -1295,7 +1292,7 @@ local STUBS = {
                 tg("Auto Bones")),
         },
         Right = {
-            sec("Farm Settings", "⚙",
+            sec("Farm Settings", "",
                 tg("Use Buddha with farming", "Uses Buddha Z while combat farming when the skill is ready."),
                 sl("Tweening Speed", 50, 350, 246),
                 tg("Use Portal C to teleport", nil, true),
@@ -1304,21 +1301,21 @@ local STUBS = {
         } },
     { Name = "Sub Farm",
         Left = {
-            sec("Quest Farm", "📋", tg("Complete Citizen Quest", nil, true), tg("Complete Rainbow Haki Quest")),
-            sec("Items Farm", "🧰", tg("Auto Get Yama (Fully)"), tg("Auto Get Tushita (Fully)"),
+            sec("Quest Farm", "", tg("Complete Citizen Quest", nil, true), tg("Complete Rainbow Haki Quest")),
+            sec("Items Farm", "", tg("Auto Get Yama (Fully)"), tg("Auto Get Tushita (Fully)"),
                 tg("Ignore Get God's Chalice"), tg("Auto Get CDK (Fully)")),
         },
         Right = {
-            sec("Timely Farm", "⏳", tg("Auto Elite Hunter"), tg("Auto Pirate Raid"), tg("Auto Soul Reaper"),
+            sec("Timely Farm", "", tg("Auto Elite Hunter"), tg("Auto Pirate Raid"), tg("Auto Soul Reaper"),
                 tg("Auto Open Colors Plate"), tg("Auto True Form Rip Indra")),
         } },
     { Name = "Sea Event",
         Left = {
-            sec("Mirage Event", "🏝", tg("Auto Find Mirage Island"), tg("Teleport to Mirage")),
-            sec("Kitsune Event", "🦊", tg("Auto Find Kitsune Island"), tg("Teleport to Shrine"), tg("Auto Collect Azure Embers")),
+            sec("Mirage Event", "", tg("Auto Find Mirage Island"), tg("Teleport to Mirage")),
+            sec("Kitsune Event", "", tg("Auto Find Kitsune Island"), tg("Teleport to Shrine"), tg("Auto Collect Azure Embers")),
         },
         Right = {
-            sec("Sea Farm", "🌊",
+            sec("Sea Farm", "",
                 dd("Select Boat", { "PirateBrigade", "MarineBrigade", "Sloop", "Beast Hunter" }, "PirateBrigade"),
                 dd("Select Zone", { "Level 1", "Level 2", "Level 3", "Level 4", "Level 5", "Level 6" }, "Level 6"),
                 sl("Boat Height", 1, 100, 31),
@@ -1328,18 +1325,18 @@ local STUBS = {
         } },
     { Name = "Player",
         Left = {
-            sec("Player Stats", "👥", sl("Select Points", 1, 100, 10), tg("Melee"), tg("Defense"), tg("Sword"), tg("Gun"),
+            sec("Player Stats", "", sl("Select Points", 1, 100, 10), tg("Melee"), tg("Defense"), tg("Sword"), tg("Gun"),
                 tg("Demon Fruit")),
         },
         Right = {} },
     { Name = "Dragon Update",
         Left = {
-            sec("Berry Farm", "◔", tg("Auto Collect Berries"), tg("Hop If No Berries")),
-            sec("Belt Obtainment", "🥋", ac("Teleport to Dojo Trainer"),
+            sec("Berry Farm", "", tg("Auto Collect Berries"), tg("Hop If No Berries")),
+            sec("Belt Obtainment", "", ac("Teleport to Dojo Trainer"),
                 tg("Auto Dojo Belts", "Orange and Blue require another player; return to the trainer after completing them.")),
         },
         Right = {
-            sec("Prehistoric Event", "🌋",
+            sec("Prehistoric Event", "",
                 tg("Fully Auto Afk Prehistoric Island", "Farms materials and crafts a Volcanic Magnet if missing, unless Ignore Magnet is enabled."),
                 tg("Ignore Magnet", "Continue Farming Afk Prehistoric without needing the magnet."),
                 tg("Auto Find Prehistoric Island"), tg("Teleport to Prehistoric Island"), tg("Auto Complete Volcanic Event"),
@@ -1347,19 +1344,19 @@ local STUBS = {
         } },
     { Name = "Dungeon",
         Left = {
-            sec("Raid Menu", "🛡",
+            sec("Raid Menu", "",
                 dd("Raid Chip", { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Rumble", "Magma", "Buddha", "Sand", "Phoenix", "Dough" }, "Flame"),
                 tg("Auto Buy Chip"), tg("Auto Complete Raid"), tg("Instant Kill Islands 4-5"),
                 tg("Auto Unstore Below 1m Fruit", "this will ignore fruit skins"), tg("Auto Awaken"),
                 sl("Frags Cap", 0, 10000, 1000)),
         },
         Right = {
-            sec("Fruit Menu", "🍎", ac("Open Normal Shop"), ac("Open Advanced Shop"), tg("Auto Roll Fruit"),
+            sec("Fruit Menu", "", ac("Open Normal Shop"), ac("Open Advanced Shop"), tg("Auto Roll Fruit"),
                 tg("Auto Store Fruit", nil, true), tg("Teleport to Fruit", nil, true), tg("Ignore Fruits")),
         } },
     { Name = "Trials",
         Left = {
-            sec("Trials", "🎯", ac("Go to Race Door"),
+            sec("Trials", "", ac("Go to Race Door"),
                 tg("Auto (Activate) Race", "instantly activates the race the moment 2+ accounts are ready there"),
                 dd("Select Players Multi", { "None" }, "None"),
                 ac("Refresh Multi Trial Players"),
@@ -1367,21 +1364,21 @@ local STUBS = {
                 tg("Auto Reset in Trial", "Resets near the trial PvP forcefield when it appears.")),
         },
         Right = {
-            sec("Misc Trial", "🧩", tg("Auto Upgrade Gear"), tg("Auto Activate V3"), tg("Auto Activate V4"), tg("Auto Look Moon")),
+            sec("Misc Trial", "", tg("Auto Upgrade Gear"), tg("Auto Activate V3"), tg("Auto Activate V4"), tg("Auto Look Moon")),
         } },
     { Name = "Travel",
         Left = {
-            sec("World Travel", "🌐", ac("Teleport to World 1"), ac("Teleport to World 2"), ac("Teleport to World 3")),
-            sec("Island Travel", "📍",
+            sec("World Travel", "", ac("Teleport to World 1"), ac("Teleport to World 2"), ac("Teleport to World 3")),
+            sec("Island Travel", "",
                 dd("Select Island", { "Tiki Outpost", "Hydra Island", "Great Tree", "Floating Turtle", "Castle on the Sea", "Haunted Castle", "Port Town" }, "Tiki Outpost"),
                 tg("Start Traveling")),
         },
         Right = {
-            sec("Server Travel", "🖥", inp("JobID", "JobID"), ac("Copy Current Job ID")),
+            sec("Server Travel", "", inp("JobID", "JobID"), ac("Copy Current Job ID")),
         } },
     { Name = "Tiktok Shop",
         Left = {
-            sec("Selection Shop", "🛍",
+            sec("Selection Shop", "",
                 dd("Select Melee", { "Black Leg", "Electro", "Fishman Karate", "Dragon Claw", "Superhuman", "Death Step", "Sharkman Karate", "Electric Claw", "Dragon Talon", "Godhuman" }, "Black Leg"),
                 tg("Auto Buy Melee"),
                 dd("Abilities", { "Geppo", "Buso Haki", "Soru", "Ken Haki" }, "Geppo"),
@@ -1391,27 +1388,27 @@ local STUBS = {
                 dd("Accessories", { "Black Cape", "Pink Coat", "Swordsman Hat" }, "Black Cape")),
         },
         Right = {
-            sec("Normal Fruit Dealer", "🍎",
+            sec("Normal Fruit Dealer", "",
                 dd("Select Fruit to Buy", { "Buddha-Buddha", "Rocket-Rocket", "Spin-Spin", "Blade-Blade", "Spring-Spring" }, "Buddha-Buddha"),
                 tg("Auto Buy Fruit (Normal Dealer)"), ac("Buy Selected Fruit")),
-            sec("Race Shop", "🏁", ac("Cyborg Race"), ac("Ghoul Race")),
+            sec("Race Shop", "", ac("Cyborg Race"), ac("Ghoul Race")),
         } },
     { Name = "Misc",
         Left = {
-            sec("Team Selection", "👥", ac("Join Marines Team"), ac("Join Pirates Team")),
-            sec("Menu Openings", "↗", ac("Open Title Names"), ac("Open Awakenings"), ac("Open Barista / Juice Recipes")),
+            sec("Team Selection", "", ac("Join Marines Team"), ac("Join Pirates Team")),
+            sec("Menu Openings", "", ac("Open Title Names"), ac("Open Awakenings"), ac("Open Barista / Juice Recipes")),
         },
         Right = {
-            sec("Players Clients", "🖥", tg("Remove Observation Effect"), sl("Walk Speed", 16, 300, 50), sl("Jump Power", 50, 300, 50),
+            sec("Players Clients", "", tg("Remove Observation Effect"), sl("Walk Speed", 16, 300, 50), sl("Jump Power", 50, 300, 50),
                 tg("X-ray Vision"), tg("Infinite Zoom"), tg("White Screen")),
         } },
     { Name = "Webhook",
         Left = {
-            sec("General Webhook", "🔗", inp("Main Webhook Url", "Main Webhook Url"), tg("Enable Send Webhook"), ac("Send Test Webhook")),
-            sec("World & Fruit Events", "🌐", tg("Send Webhook Prehistoric")),
+            sec("General Webhook", "", inp("Main Webhook Url", "Main Webhook Url"), tg("Enable Send Webhook"), ac("Send Test Webhook")),
+            sec("World & Fruit Events", "", tg("Send Webhook Prehistoric")),
         },
         Right = {
-            sec("Data Log & Farm Tracker", "📋", tg("Enable Data Log Webhook"),
+            sec("Data Log & Farm Tracker", "", tg("Enable Data Log Webhook"),
                 inp("DataLog Webhook URL (Optional)", "DataLog Webhook URL (Optional)"),
                 sl("Data Log Interval (Minutes)", 1, 60, 5), tg("Send on Level Up"), tg("Include Inventory in Data Log", nil, true)),
         } },
@@ -3148,7 +3145,7 @@ hub = CreateNextHubUI().Create({
 
 -- Fruit ESP tab: the controls are wired directly to the existing ESP engine.
 hub:SetESPContent(function(tab)
-    local left = makeSection(tab, "Left", "Fruit ESP", "👁")
+    local left = makeSection(tab, "Left", "Fruit ESP", "")
     left:Toggle({ Label = "Enable Fruit ESP", Desc = "Show labels over spawned and dropped fruits.",
         Default = CONFIG.ESP_ENABLED, Callback = function(v)
             CONFIG.ESP_ENABLED = v
@@ -3168,7 +3165,7 @@ hub:SetESPContent(function(tab)
             CONFIG.SHOW_DISTANCE = v; reapplyAll(); Settings.save()
         end })
 
-    local right = makeSection(tab, "Right", "Rarity Filter", "⭐")
+    local right = makeSection(tab, "Right", "Rarity Filter", "")
     for _, tier in ipairs({ "Mythical", "Legendary", "Other", "Unknown" }) do
         right:Toggle({ Label = tier, Desc = "Show " .. tier .. " fruits.",
             Default = CONFIG.SHOW_TIERS[tier] ~= false, Callback = function(v)
@@ -3180,7 +3177,7 @@ end)
 
 -- Collection tab: reuses the original target picker, tween and Portal World Warp code.
 hub:SetCollectContent(function(tab)
-    local left = makeSection(tab, "Left", "Collection", "🧭")
+    local left = makeSection(tab, "Left", "Collection", "")
     local tweenStatus = left:Label({ Label = "Tween status", Text = "Idle" })
     buttons.tween = { set = function(t) tweenStatus.SetText(t) end }
     left:Action({ Label = "Tween to best fruit / Stop", Desc = "Selects the best eligible fruit; click again while moving to stop.",
@@ -3199,7 +3196,7 @@ hub:SetCollectContent(function(tab)
             Settings.save()
         end })
 
-    local right = makeSection(tab, "Right", "Target Options", "🎯")
+    local right = makeSection(tab, "Right", "Target Options", "")
     right:Toggle({ Label = "Only Mythical / Legendary", Desc = "Skip lower rarity fruits.",
         Default = CONFIG.AUTO_ONLY_GOOD, Callback = function(v)
             CONFIG.AUTO_ONLY_GOOD = v; Settings.save()
@@ -3217,7 +3214,7 @@ end)
 
 -- Hidden Settings tab is opened by the gear icon in the window header.
 hub:SetSettingsContent(function(tab)
-    local left = makeSection(tab, "Left", "Display", "⚙")
+    local left = makeSection(tab, "Left", "Display", "")
     left:Dropdown({ Label = "Distance unit", Options = { "studs", "meters" }, Default = CONFIG.DISTANCE_UNIT,
         Callback = function(v) CONFIG.DISTANCE_UNIT = v; reapplyAll(); Settings.save() end })
     left:Slider({ Label = "Maximum ESP distance", Min = 500, Max = 20000, Step = 500, Default = CONFIG.MAX_RENDER_DISTANCE,
@@ -3227,7 +3224,7 @@ hub:SetSettingsContent(function(tab)
     left:Slider({ Label = "Info text size", Min = 9, Max = 24, Step = 1, Default = CONFIG.TEXT.INFO_SIZE,
         Callback = function(v) CONFIG.TEXT.INFO_SIZE = v; reapplyAll(); Settings.save() end })
 
-    local right = makeSection(tab, "Right", "Saving & Diagnostics", "💾")
+    local right = makeSection(tab, "Right", "Saving & Diagnostics", "")
     right:Toggle({ Label = "Keep settings between servers", Default = CONFIG.SAVE_SETTINGS,
         Callback = function(v) CONFIG.SAVE_SETTINGS = v; if v then Settings.flush() else Settings.reset() end end })
     right:Toggle({ Label = "Reload after server hop", Default = CONFIG.RELOAD_ON_TELEPORT,

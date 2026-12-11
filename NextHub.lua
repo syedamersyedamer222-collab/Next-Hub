@@ -52,7 +52,7 @@ local FONT = {
     Regular = Enum.Font.Gotham,
     Medium = Enum.Font.GothamMedium,
     Bold = Enum.Font.GothamBold,
-    Black = Enum.Font.GothamBold,
+    Black = Enum.Font.GothamBlack,
 }
 
 -- Icons are plain glyphs. To use real icon images, pass Env.Icons = { Home = "rbxassetid://123", ... }
@@ -343,6 +343,41 @@ function Hub.new(opts)
         BackgroundTransparency = 1, ClipsDescendants = true }, root)
 
     self:_buildFab()
+    local mini = new("Frame", { Name="NextHubMiniPill", Position=UDim2.fromOffset(14,14), Size=UDim2.fromOffset(280,42),
+        BackgroundColor3=THEME.Window, Visible=false, ZIndex=70 }, gui)
+    corner(mini,21); stroke(mini,THEME.CardStroke,1,0)
+    label(mini,{Text="Next Hub",Font=FONT.Bold,TextSize=12,Position=UDim2.fromOffset(14,3),Size=UDim2.fromOffset(90,18),ZIndex=71})
+    label(mini,{Text="Blox Fruit · v.1.0",Font=FONT.Regular,TextSize=9,TextColor3=THEME.Muted,Position=UDim2.fromOffset(14,20),Size=UDim2.fromOffset(110,14),ZIndex=71})
+    local fpsBadge = label(mini,{Text="-- FPS",Font=FONT.Bold,TextSize=10,TextColor3=THEME.Green,Position=UDim2.fromOffset(132,5),Size=UDim2.fromOffset(48,30),ZIndex=72,TextXAlignment=Enum.TextXAlignment.Center})
+    local pingBadge = label(mini,{Text="-- ms",Font=FONT.Bold,TextSize=10,TextColor3=THEME.AccentBorder,Position=UDim2.fromOffset(180,5),Size=UDim2.fromOffset(48,30),ZIndex=72,TextXAlignment=Enum.TextXAlignment.Center})
+    local expand = new("TextButton",{AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-8,0.5,0),Size=UDim2.fromOffset(30,28),
+        BackgroundColor3=THEME.Row,Text="⤢",TextColor3=THEME.Text,Font=FONT.Bold,TextSize=16,AutoButtonColor=false,ZIndex=72},mini)
+    corner(expand,9); self:_bind(expand.MouseButton1Click,function() mini.Visible=false; self:SetVisible(true) end)
+    self.MiniPill, self.MiniFPS, self.MiniPing = mini, fpsBadge, pingBadge
+    -- Lightweight live performance sampling; isolated from ESP/Collect logic.
+    local frameCount, lastSample = 0, os.clock()
+    self:_bind(RunService.RenderStepped, function()
+        frameCount = frameCount + 1
+        local now = os.clock()
+        if now - lastSample >= 1 then
+            local fps = math.floor(frameCount / (now - lastSample) + 0.5)
+            frameCount, lastSample = 0, now
+            if self.MiniFPS and self.MiniFPS.Parent then self.MiniFPS.Text = tostring(fps) .. " FPS" end
+        end
+    end)
+    task.spawn(function()
+        while self.Gui and self.Gui.Parent do
+            local pingText = "--"
+            pcall(function()
+                local network = Stats:FindFirstChild("Network")
+                local server = network and network:FindFirstChild("ServerStatsItem")
+                local item = server and server:FindFirstChild("Data Ping")
+                if item then pingText = tostring(math.floor(item:GetValue() + 0.5)) end
+            end)
+            if self.MiniPing and self.MiniPing.Parent then self.MiniPing.Text = pingText .. " ms" end
+            task.wait(1)
+        end
+    end)
 
     tween(self.Scale, { Scale = self.BaseScale }, 0.3, Enum.EasingStyle.Quint)
     return self
@@ -394,15 +429,41 @@ function Hub:SetVisible(on)
     if self.Visible == on or not self.Root then return end
     self.Visible = on
     if on then
+        if self.MiniPill then self.MiniPill.Visible = false end
         self.Root.Visible = true
-        self.Scale.Scale = self.BaseScale * 0.94
-        tween(self.Scale, { Scale = self.BaseScale }, 0.25, Enum.EasingStyle.Quint)
+        self.Scale.Scale = self.BaseScale * 0.93
+        tween(self.Scale, { Scale = self.BaseScale }, 0.28, Enum.EasingStyle.Back)
     else
-        tween(self.Scale, { Scale = self.BaseScale * 0.94 }, 0.2)
+        tween(self.Scale, { Scale = self.BaseScale * 0.93 }, 0.2, Enum.EasingStyle.Quint)
         task.delay(0.2, function()
-            if not self.Visible and self.Root then self.Root.Visible = false end
+            if not self.Visible and self.Root then self.Root.Visible = false; if self.MiniPill then self.MiniPill.Visible = true end end
         end)
     end
+end
+
+function Hub:Notify(title, description, duration, actionText, actionCallback)
+    duration = math.clamp(tonumber(duration) or 4, 1, 15)
+    self.ToastSerial = (self.ToastSerial or 0) + 1
+    local serial = self.ToastSerial
+    local toast = new("Frame", { AnchorPoint = Vector2.new(1,0), Position = UDim2.new(1,360,0,18), Size = UDim2.fromOffset(320,92),
+        BackgroundColor3 = THEME.Card, BorderSizePixel = 0, ZIndex = 120 }, self.Gui)
+    corner(toast,12); stroke(toast, THEME.CardStroke,1,0)
+    label(toast,{Text=title or "Next Hub",Font=FONT.Bold,TextSize=13,Position=UDim2.fromOffset(14,9),Size=UDim2.new(1,-48,0,20),ZIndex=121})
+    local timer = label(toast,{Text=tostring(duration).."s",Font=FONT.Bold,TextSize=10,TextColor3=THEME.Muted,TextXAlignment=Enum.TextXAlignment.Right,
+        Position=UDim2.new(1,-44,0,9),Size=UDim2.fromOffset(30,20),ZIndex=121})
+    label(toast,{Text=description or "",Font=FONT.Regular,TextSize=11,TextColor3=THEME.Muted,TextWrapped=true,
+        Position=UDim2.fromOffset(14,32),Size=UDim2.new(1,-28,0,34),ZIndex=121})
+    local bar = new("Frame",{Position=UDim2.new(0,0,1,-3),Size=UDim2.new(1,0,0,3),BackgroundColor3=THEME.Accent,BorderSizePixel=0,ZIndex=122},toast)
+    tween(toast,{Position=UDim2.new(1,-16,0,18)},0.28,Enum.EasingStyle.Quint)
+    tween(bar,{Size=UDim2.new(0,0,0,3)},duration,Enum.EasingStyle.Linear)
+    if actionText and actionCallback then
+        local btn = new("TextButton",{Position=UDim2.new(0,12,1,-30),Size=UDim2.new(1,-24,0,22),BackgroundColor3=THEME.Accent,
+            Text=actionText,TextColor3=Color3.fromRGB(12,12,16),Font=FONT.Bold,TextSize=10,AutoButtonColor=false,ZIndex=123},toast)
+        corner(btn,7); self:_bind(btn.MouseButton1Click,function() safe(actionCallback); if toast.Parent then toast:Destroy() end end)
+    end
+    task.spawn(function() for n=duration,1,-1 do if not toast.Parent or self.ToastSerial~=serial then return end; timer.Text=tostring(n).."s"; task.wait(1) end
+        if toast.Parent then tween(toast,{Position=UDim2.new(1,360,0,18)},0.2); task.wait(0.22); toast:Destroy() end end)
+    return toast
 end
 
 function Hub:Destroy()
@@ -475,10 +536,15 @@ function Hub:AddTab(name, opts)
 
     if not tab.Hidden then
         local glyphs = { Home="⌂", ESP="◎", Collect="⇩", Teleport="⇧", Farm="⌁", ["Sub Farm"]="⌁", ["Sea Event"]="≈", Player="♙", ["Dragon Update"]="◇", Dungeon="▦", Trials="✧", Travel="➜", ["Tiktok Shop"]="♪", Misc="⋯", Webhook="↗" }
-        local glyph = glyphs[name] or "·"
+        local glyph = glyphs[name] or "•"
+        local iconAsset = ICONS[name]
         local pill = new("TextButton", { Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X,
-            BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = glyph .. "  " .. name, Font = FONT.Medium,
+            BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = (isImageIcon(iconAsset) and "   " or (glyph .. "  ")) .. name, Font = FONT.Medium,
             TextSize = 12, TextColor3 = THEME.Muted, AutoButtonColor = false, LayoutOrder = #self.Tabs }, self.TabStrip)
+        if isImageIcon(iconAsset) then
+            new("ImageLabel", { BackgroundTransparency=1, Image=iconAsset, ImageColor3=THEME.AccentBorder,
+                Position=UDim2.fromOffset(10,8), Size=UDim2.fromOffset(16,16), ZIndex=pill.ZIndex+1 }, pill)
+        end
         corner(pill, 10)
         new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, pill)
         local ring = stroke(pill, THEME.AccentBorder, 1, 1)
@@ -505,510 +571,58 @@ function Hub:SelectTab(name)
     self.ActiveTab = tab
     self.SwitchToken = (self.SwitchToken or 0) + 1
     local my = self.SwitchToken
-
+    local direction = 1
+    if prev then
+        for i, t in ipairs(self.Tabs) do
+            if t == tab then
+                for j, oldTab in ipairs(self.Tabs) do if oldTab == prev then direction = (i >= j) and 1 or -1 end end
+            end
+        end
+    end
     for _, t in ipairs(self.Tabs) do
         if t.Pill then
             local on = (t == tab)
-            tween(t.Pill, { BackgroundTransparency = on and 0.08 or 1, TextColor3 = on and THEME.Text or THEME.Muted }, 0.24)
-            tween(t.Ring, { Transparency = on and 0.18 or 1 }, 0.24)
-            tween(t.Bar, { BackgroundTransparency = on and 0 or 1,
-                Size = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(0, 2) }, 0.24)
+            tween(t.Pill, { BackgroundTransparency = on and 0.08 or 1, TextColor3 = on and THEME.Text or THEME.Muted }, 0.22)
+            tween(t.Ring, { Transparency = on and 0.18 or 1 }, 0.22)
+            tween(t.Bar, { BackgroundTransparency = on and 0 or 1, Size = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(0, 2) }, 0.22)
         end
     end
-
-    -- bring the pill into view
+    -- Center the selected tab smoothly rather than jumping the scroll position.
     task.defer(function()
         local pill, strip = tab.Pill, self.TabStrip
         if pill and strip and pill.Parent and self.Scale then
-            local rel = (pill.AbsolutePosition.X - strip.AbsolutePosition.X) / self.Scale.Scale + strip.CanvasPosition.X
-            strip.CanvasPosition = Vector2.new(math.max(0, rel - 60), 0)
+            local center = (pill.AbsolutePosition.X - strip.AbsolutePosition.X) / self.Scale.Scale
+                + strip.CanvasPosition.X + pill.AbsoluteSize.X / self.Scale.Scale / 2
+            local target = math.max(0, center - strip.AbsoluteSize.X / self.Scale.Scale / 2)
+            tween(strip, { CanvasPosition = Vector2.new(target, 0) }, 0.28, Enum.EasingStyle.Quint)
         end
     end)
-
-    task.spawn(function()
-        if prev then
+    if prev and prev.Group then
+        local outPos = UDim2.fromOffset(-14 * direction, 6)
+        tween(prev.Group, { Position = outPos }, 0.11, Enum.EasingStyle.Quint)
+        task.delay(0.11, function()
+            if my ~= self.SwitchToken or not self.Root then return end
             prev.Group.Visible = false
-        end
-        if my ~= self.SwitchToken or not self.Root then return end
-        for _, t in ipairs(self.Tabs) do
-            if t ~= tab then t.Group.Visible = false end
-        end
-        tab.Group.Position = UDim2.fromOffset(0, 7)
-        tab.Group.Visible = true
-        tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.28, Enum.EasingStyle.Quint)
+            prev.Group.Position = UDim2.fromOffset(0, 0)
+            for _, other in ipairs(self.Tabs) do if other ~= tab then other.Group.Visible = false end end
+            tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
+            tab.Group.Visible = true
+            tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
+            self:_applySearch()
+        end)
+    else
+        for _, other in ipairs(self.Tabs) do other.Group.Visible = (other == tab) end
+        tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
+        tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
         self:_applySearch()
-    end)
-end
-
---------------------------------------------------------------------------------
--- SECTION CONTROLS
---------------------------------------------------------------------------------
--- a pill switch: crisp white track + obsidian knob when ON, dark track + muted knob when OFF
-local function makeSwitch(parent, state, w, h)
-    w, h = w or 46, h or 24
-    local sw = new("TextButton", { Size = UDim2.fromOffset(w, h), Text = "", AutoButtonColor = false,
-        BackgroundColor3 = state and THEME.Accent or THEME.ToggleOff }, parent)
-    corner(sw, h / 2)
-    local ring = stroke(sw, THEME.AccentBorder, 1, state and 0.4 or 0.8)
-    local k = h - 6
-    local knob = new("Frame", { Size = UDim2.fromOffset(k, k), AnchorPoint = Vector2.new(0, 0.5), BorderSizePixel = 0,
-        BackgroundColor3 = state and Color3.fromRGB(12, 12, 16) or THEME.KnobOff,
-        Position = state and UDim2.new(1, -(k + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0) }, sw)
-    corner(knob, k / 2)
-    local function set(on, animate)
-        local pos = on and UDim2.new(1, -(k + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
-        local track = on and THEME.Accent or THEME.ToggleOff
-        local knobColor = on and Color3.fromRGB(12, 12, 16) or THEME.KnobOff
-        if animate then
-            tween(sw, { BackgroundColor3 = track }, 0.2)
-            tween(knob, { Position = pos, BackgroundColor3 = knobColor }, 0.2, Enum.EasingStyle.Quint)
-            tween(ring, { Transparency = on and 0.4 or 0.8 }, 0.2)
-        else
-            sw.BackgroundColor3, knob.Position, knob.BackgroundColor3 = track, pos, knobColor
-            ring.Transparency = on and 0.4 or 0.8
-        end
     end
-    return sw, set
-end
-
-function Tab:Section(side, title, icon)
-    local col = (side == "Right") and self.Right or self.Left
-    if not col then error("this tab has no columns") end
-    self.Counter = self.Counter + 1
-    local card = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = THEME.Card,
-        BackgroundTransparency = 0.02, BorderSizePixel = 0, LayoutOrder = self.Counter }, col)
-    corner(card, 12)
-    stroke(card, THEME.CardStroke, 1, 0.4)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 9),
-        PaddingBottom = UDim.new(0, 9) }, card)
-    new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, card)
-
-    local head = new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, LayoutOrder = 0 }, card)
-    label(head, { Text = title, Font = FONT.Bold, TextSize = 12, Position = UDim2.fromOffset(2, 0), Size = UDim2.new(1, -4, 0, 30) })
-    new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -2), Size = UDim2.new(1, -12, 0, 1),
-        BackgroundColor3 = THEME.AccentBorder, BackgroundTransparency = 0.45, BorderSizePixel = 0 }, head)
-
-    return setmetatable({ Hub = self.Hub, Tab = self, Body = card, Counter = 0 }, Section)
-end
-
-function Section:_next()
-    self.Counter = self.Counter + 1
-    return self.Counter
-end
-
--- the shared row. opts: Height, RightW (space kept free on the right), Button (make the row clickable)
-function Section:_row(text, desc, opts)
-    opts = opts or {}
-    local hasDesc = desc ~= nil and desc ~= ""
-    local h = opts.Height or (hasDesc and 58 or 44)
-    local row = new(opts.Button and "TextButton" or "Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = THEME.Row,
-        BackgroundTransparency = 0.1, BorderSizePixel = 0, LayoutOrder = self:_next() }, self.Body)
-    if opts.Button then row.Text, row.AutoButtonColor = "", false end
-    corner(row, 11)
-    local rightW = opts.RightW or 0
-    local title = label(row, { Text = text, Font = FONT.Bold, TextSize = 12, TextColor3 = opts.TitleColor or THEME.Text,
-        Position = UDim2.fromOffset(14, hasDesc and 9 or 0), Size = UDim2.new(1, -(28 + rightW), 0, hasDesc and 18 or h),
-        TextTruncate = Enum.TextTruncate.AtEnd })
-    local d
-    if hasDesc then
-        d = label(row, { Text = desc, Font = FONT.Regular, TextSize = 10, TextColor3 = THEME.Muted,
-            Position = UDim2.fromOffset(14, 28), Size = UDim2.new(1, -(28 + rightW), 0, 26), TextWrapped = true,
-            TextYAlignment = Enum.TextYAlignment.Top })
-    end
-    self.Hub:_hover(row, "BackgroundColor3", THEME.Row, THEME.RowHover)
-    local reg = self.Hub.Registry
-    reg[#reg + 1] = { tab = self.Tab, frame = row, key = (text .. " " .. (desc or "")):lower() }
-    return row, title, d
-end
-
--- Toggle{ Label, Desc, Default, Callback(on), Stub }  ->  { Set(on, silent), Get(), Row }
-function Section:Toggle(o)
-    local row, title = self:_row(o.Label, o.Desc, { RightW = 62 })
-    local state = o.Default == true
-    local sw, setVisual = makeSwitch(row, state)
-    sw.AnchorPoint, sw.Position = Vector2.new(1, 0.5), UDim2.new(1, -12, 0.5, 0)
-    title.TextColor3 = state and THEME.Text or THEME.LabelOff
-
-    local api = { Row = row, Label = o.Label }
-    function api.Get() return state end
-    function api.Set(v, silent)
-        v = v == true
-        if v == state then return end
-        state = v
-        setVisual(v, true)
-        tween(title, { TextColor3 = v and THEME.Text or THEME.LabelOff }, 0.2)
-        if not silent then safe(o.Callback, v) end
-        self.Hub:_activeChanged()
-        self.Hub:_refreshPins()
-    end
-    self.Hub:_bind(sw.MouseButton1Click, function() api.Set(not state) end)
-
-    if not o.Stub then
-        local list = self.Hub.RealToggles
-        list[#list + 1] = api
-        self.Hub:_activeChanged()
-    end
-    self.Hub:_makePinnable(row, { Kind = "toggle", Label = o.Label, Get = api.Get, Set = api.Set })
-    return api
-end
-
--- Action{ Label, Desc, Callback }  (a row with a chevron)
-function Section:Action(o)
-    local row = self:_row(o.Label, o.Desc, { RightW = 36, Button = true })
-    label(row, { Text = ICONS.Chevron, Font = FONT.Bold, TextSize = 24, TextColor3 = THEME.AccentBorder,
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, -2), Size = UDim2.fromOffset(20, 28),
-        TextXAlignment = Enum.TextXAlignment.Center })
-    self.Hub:_bind(row.MouseButton1Click, function() safe(o.Callback) end)
-    self.Hub:_makePinnable(row, { Kind = "action", Label = o.Label, Run = o.Callback })
-    return { Row = row, Label = o.Label }
-end
-
--- Slider{ Label, Min, Max, Default, Step, Callback(value) }  ->  { Set(v, silent), Get() }
-function Section:Slider(o)
-    local min, max, step = o.Min or 0, o.Max or 100, o.Step or 1
-    local value = math.clamp(o.Default or min, min, max)
-    local row, title = self:_row(o.Label, nil, { Height = 64, RightW = 92 })
-    title.Position, title.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -112, 0, 28)
-
-    local box = new("TextBox", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 9), Size = UDim2.fromOffset(70, 28),
-        BackgroundColor3 = THEME.Input, Text = tostring(value), TextColor3 = THEME.AccentBorder, Font = FONT.Bold, TextSize = 13,
-        ClearTextOnFocus = false }, row)
-    corner(box, 9)
-    stroke(box, THEME.CardStroke, 1, 0.3)
-
-    local track = new("Frame", { Position = UDim2.fromOffset(14, 46), Size = UDim2.new(1, -28, 0, 10), BackgroundColor3 = THEME.Input,
-        BorderSizePixel = 0 }, row)
-    corner(track, 5)
-    stroke(track, THEME.CardStroke, 1, 0.3)
-    local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = THEME.Accent, BorderSizePixel = 0 }, track)
-    corner(fill, 5)
-    new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(125, 131, 142), Color3.fromRGB(205, 210, 220)) }, fill)
-    local thumb = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, 0, 0.5, 0),
-        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 3 }, track)
-    corner(thumb, 9)
-    stroke(thumb, THEME.Accent, 4, 0)
-
-    local hit = new("TextButton", { Position = UDim2.fromOffset(8, 36), Size = UDim2.new(1, -16, 0, 30), BackgroundTransparency = 1,
-        Text = "", AutoButtonColor = false, ZIndex = 4 }, row)
-
-    local api = { Row = row, Label = o.Label }
-    local function paint(animate)
-        local pct = (max == min) and 0 or (value - min) / (max - min)
-        if animate then
-            tween(fill, { Size = UDim2.new(pct, 0, 1, 0) }, 0.08)
-            tween(thumb, { Position = UDim2.new(pct, 0, 0.5, 0) }, 0.08)
-        else
-            fill.Size, thumb.Position = UDim2.new(pct, 0, 1, 0), UDim2.new(pct, 0, 0.5, 0)
-        end
-        box.Text = tostring(value)
-    end
-    local function setValue(v, silent, animate)
-        v = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
-        if v == value then return end
-        value = v
-        paint(animate)
-        if not silent then safe(o.Callback, value) end
-    end
-    api.Get = function() return value end
-    api.Set = function(v, silent) setValue(v, silent, true) end
-    paint(false)
-
-    local function fromX(x)
-        local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
-        setValue(min + rel * (max - min), false, false)
-    end
-    local hub = self.Hub
-    local scroll = self.Tab.Scroll
-    hub:_ensureDrag()
-    hub:_bind(hit.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            scroll.ScrollingEnabled = false -- the page must not scroll while the knob is dragged
-            hub.ActiveDrag = function(i) fromX(i.Position.X) end
-            hub.ActiveDragEnd = function() scroll.ScrollingEnabled = true end
-            fromX(input.Position.X)
-        end
-    end)
-    hub:_bind(box.FocusLost, function()
-        local n = tonumber(box.Text)
-        if n then setValue(n, false, true) else box.Text = tostring(value) end
-    end)
-    return api
-end
-
-function Hub:_ensureDrag()
-    if self._dragReady then return end
-    self._dragReady = true
-    self:_bind(UIS.InputChanged, function(input)
-        if self.ActiveDrag and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            self.ActiveDrag(input)
-        end
-    end)
-    self:_bind(UIS.InputEnded, function(input)
-        if self.ActiveDrag and (input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local finish = self.ActiveDragEnd
-            self.ActiveDrag, self.ActiveDragEnd = nil, nil
-            if finish then finish() end
-        end
-    end)
-end
-
--- Dropdown{ Label, Options, Default, Callback(value) }  ->  { Set(v, silent), Get(), SetOptions(list) }
-function Section:Dropdown(o)
-    local options = o.Options or {}
-    local current = o.Default or options[1] or ""
-    local holder = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = THEME.Row,
-        BackgroundTransparency = 0.1, BorderSizePixel = 0, LayoutOrder = self:_next(), ClipsDescendants = true }, self.Body)
-    corner(holder, 11)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, holder)
-    self.Hub:_hover(holder, "BackgroundColor3", THEME.Row, THEME.RowHover)
-
-    local head = new("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = 1 }, holder)
-    label(head, { Text = o.Label, Font = FONT.Bold, TextSize = 13, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -176, 1, 0),
-        TextTruncate = Enum.TextTruncate.AtEnd })
-    local pill = new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(146, 30),
-        BackgroundColor3 = THEME.Input, Text = "", AutoButtonColor = false }, head)
-    corner(pill, 9)
-    stroke(pill, THEME.CardStroke, 1, 0.3)
-    local valueLabel = label(pill, { Text = tostring(current), Font = FONT.Bold, TextSize = 12, TextColor3 = THEME.AccentBorder,
-        Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -34, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
-    local arrows = label(pill, { Text = "▴\n▾", Font = FONT.Bold, TextSize = 9, TextColor3 = THEME.Lavender, LineHeight = 0.8,
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(14, 24),
-        TextXAlignment = Enum.TextXAlignment.Center })
-
-    local list = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-        LayoutOrder = 2, Visible = false }, holder)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingBottom = UDim.new(0, 8) }, list)
-    new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
-
-    local reg = self.Hub.Registry
-    reg[#reg + 1] = { tab = self.Tab, frame = holder, key = o.Label:lower() }
-
-    local api = { Row = holder, Label = o.Label }
-    local open = false
-    local function setOpen(v)
-        open = v
-        list.Visible = v
-        tween(arrows, { TextColor3 = v and THEME.Text or THEME.Lavender }, 0.14)
-    end
-    local function choose(v, silent)
-        current = v
-        valueLabel.Text = tostring(v)
-        if not silent then safe(o.Callback, v) end
-    end
-    local function rebuild()
-        for _, c in ipairs(list:GetChildren()) do
-            if c:IsA("TextButton") then c:Destroy() end
-        end
-        for i, opt in ipairs(options) do
-            local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = THEME.Input, BackgroundTransparency = 0.2,
-                Text = tostring(opt), Font = FONT.Medium, TextSize = 12, TextColor3 = (opt == current) and THEME.Text or THEME.Muted,
-                AutoButtonColor = false, LayoutOrder = i }, list)
-            corner(b, 8)
-            self.Hub:_hover(b, "BackgroundColor3", THEME.Input, THEME.AccentSoft)
-            self.Hub:_bind(b.MouseButton1Click, function()
-                choose(opt)
-                setOpen(false)
-                rebuild()
-            end)
-        end
-    end
-    rebuild()
-    self.Hub:_bind(pill.MouseButton1Click, function() setOpen(not open) end)
-    function api.Get() return current end
-    function api.Set(v, silent) choose(v, silent) rebuild() end
-    function api.SetOptions(newList)
-        options = newList or {}
-        rebuild()
-    end
-    return api
-end
-
--- Input{ Label, Placeholder, Default, OnConfirm(text), OnClear() }  ->  { GetText(), SetText(t) }
-function Section:Input(o)
-    local row = self:_row(o.Label, nil, { Height = 132 })
-    local title = row:FindFirstChildWhichIsA("TextLabel")
-    title.Position, title.Size = UDim2.fromOffset(14, 0), UDim2.new(1, -28, 0, 34)
-    new("Frame", { Position = UDim2.fromOffset(14, 34), Size = UDim2.new(1, -28, 0, 1), BackgroundColor3 = THEME.AccentBorder,
-        BackgroundTransparency = 0.7, BorderSizePixel = 0 }, row)
-    local box = new("TextBox", { Position = UDim2.fromOffset(12, 44), Size = UDim2.new(1, -24, 0, 38), BackgroundColor3 = THEME.Input,
-        Text = o.Default or "", PlaceholderText = o.Placeholder or "", PlaceholderColor3 = THEME.Dim, TextColor3 = THEME.Text,
-        Font = FONT.Medium, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false }, row)
-    corner(box, 11)
-    stroke(box, THEME.CardStroke, 1, 0.3)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, box)
-
-    local confirm = new("TextButton", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -10), Size = UDim2.fromOffset(86, 30),
-        BackgroundColor3 = THEME.Accent, Text = "Confirm", Font = FONT.Bold, TextSize = 12, TextColor3 = Color3.fromRGB(12, 12, 16),
-        AutoButtonColor = false }, row)
-    corner(confirm, 9)
-    local clear = new("TextButton", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -106, 1, -10), Size = UDim2.fromOffset(72, 30),
-        BackgroundColor3 = THEME.Input, Text = "Clear", Font = FONT.Bold, TextSize = 12, TextColor3 = THEME.Lavender,
-        AutoButtonColor = false }, row)
-    corner(clear, 9)
-    stroke(clear, THEME.CardStroke, 1, 0.2)
-    self.Hub:_hover(confirm, "BackgroundColor3", THEME.Accent, Color3.fromRGB(220, 220, 228))
-    self.Hub:_hover(clear, "BackgroundColor3", THEME.Input, THEME.AccentSoft)
-    self.Hub:_bind(confirm.MouseButton1Click, function() safe(o.OnConfirm, box.Text) end)
-    self.Hub:_bind(clear.MouseButton1Click, function()
-        box.Text = ""
-        safe(o.OnClear)
-    end)
-    return { Row = row, GetText = function() return box.Text end, SetText = function(t) box.Text = tostring(t or "") end }
-end
-
--- Label{ Label, Text }  ->  { SetText(t), SetLabel(t) }   (a status row)
-function Section:Label(o)
-    local row, title, desc = self:_row(o.Label, (o.Text ~= nil and o.Text ~= "") and o.Text or " ", {})
-    return {
-        Row = row,
-        SetText = function(t) if desc then desc.Text = tostring(t) end end,
-        SetLabel = function(t) title.Text = tostring(t) end,
-    }
-end
-
--- Info{ Label, Text }  ->  { SetText(t) }   (static text block)
-function Section:Info(o)
-    local row = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = THEME.Row,
-        BackgroundTransparency = 0.1, BorderSizePixel = 0, LayoutOrder = self:_next() }, self.Body)
-    corner(row, 11)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), PaddingTop = UDim.new(0, 10),
-        PaddingBottom = UDim.new(0, 10) }, row)
-    new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, row)
-    label(row, { Text = o.Label or "", Font = FONT.Bold, TextSize = 13, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1 })
-    local body = label(row, { Text = o.Text or "", Font = FONT.Regular, TextSize = 10, TextColor3 = THEME.Muted,
-        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
-        TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2 })
-    return { Row = row, SetText = function(t) body.Text = tostring(t) end }
-end
-
---------------------------------------------------------------------------------
--- Pinning (hover pin, right-click, or long-press) and the Active Functions list
---------------------------------------------------------------------------------
-function Hub:_isPinned(key)
-    for _, p in ipairs(self.Pins) do
-        if p.Key == key then return true end
-    end
-    return false
-end
-
-function Hub:_makePinnable(row, spec)
-    spec.Key = spec.Kind .. ":" .. spec.Label
-    local pin = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 2), Size = UDim2.fromOffset(18, 18),
-        BackgroundTransparency = 1, Text = ICONS.Pin, TextSize = 10, TextTransparency = 1, AutoButtonColor = false, ZIndex = 6 }, row)
-    self:_bind(row.MouseEnter, function() tween(pin, { TextTransparency = 0.3 }, 0.14) end)
-    self:_bind(row.MouseLeave, function() tween(pin, { TextTransparency = self:_isPinned(spec.Key) and 0.1 or 1 }, 0.14) end)
-    self:_bind(pin.MouseButton1Click, function() self:_togglePin(spec) end)
-    self:_bind(row.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton2 then
-            self:_togglePin(spec)
-        elseif input.UserInputType == Enum.UserInputType.Touch then
-            local start, held = input.Position, true
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then held = false end
-            end)
-            task.delay(0.6, function()
-                if held and (input.Position - start).Magnitude < 8 then self:_togglePin(spec) end
-            end)
-        end
-    end)
-end
-
-function Hub:_togglePin(spec)
-    for i, p in ipairs(self.Pins) do
-        if p.Key == spec.Key then
-            table.remove(self.Pins, i)
-            self:_refreshPins()
-            return
-        end
-    end
-    if #self.Pins < 12 then self.Pins[#self.Pins + 1] = spec end
-    self:_refreshPins()
-end
-
-function Hub:_refreshPins()
-    if not self.PinList then return end
-    for _, c in ipairs(self.PinList:GetChildren()) do
-        if c:IsA("GuiObject") then c:Destroy() end
-    end
-    self.PinCount.Text = tostring(#self.Pins)
-    self.PinEmpty.Visible = (#self.Pins == 0)
-    for i, spec in ipairs(self.Pins) do
-        local r = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = THEME.Row, BackgroundTransparency = 0.2,
-            BorderSizePixel = 0, LayoutOrder = i }, self.PinList)
-        corner(r, 8)
-        label(r, { Text = spec.Label, Font = FONT.Medium, TextSize = 11, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -56, 1, 0),
-            TextTruncate = Enum.TextTruncate.AtEnd })
-        if spec.Kind == "toggle" then
-            local sw, setVisual = makeSwitch(r, spec.Get(), 32, 18)
-            sw.AnchorPoint, sw.Position = Vector2.new(1, 0.5), UDim2.new(1, -6, 0.5, 0)
-            self:_bind(sw.MouseButton1Click, function()
-                spec.Set(not spec.Get())
-                setVisual(spec.Get(), true)
-            end)
-        else
-            local go = new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(24, 18),
-                BackgroundTransparency = 1, Text = ICONS.Chevron, TextSize = 18, Font = FONT.Bold, TextColor3 = THEME.AccentBorder,
-                AutoButtonColor = false }, r)
-            self:_bind(go.MouseButton1Click, function() safe(spec.Run) end)
-        end
-    end
-end
-
-function Hub:_activeChanged()
-    if self._activePending then return end
-    self._activePending = true
-    task.defer(function()
-        self._activePending = false
-        self:_refreshActive()
-    end)
-end
-
---------------------------------------------------------------------------------
--- HOME dashboard (bento grid)
---------------------------------------------------------------------------------
--- faint honeycomb: each hexagon contributes 3 of its 6 edges, its neighbours supply the rest
-local function buildHexPattern(parent, w, h, e)
-    local hw, rowH = math.sqrt(3) * e, 1.5 * e
-    local function edge(x1, y1, x2, y2)
-        local dx, dy = x2 - x1, y2 - y1
-        new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
-            Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 1), Rotation = math.deg(math.atan2(dy, dx)),
-            BackgroundColor3 = THEME.Lavender, BackgroundTransparency = 0.93, BorderSizePixel = 0 }, parent)
-    end
-    task.spawn(function()
-        local row, cy = 0, 0
-        while cy < h + e do
-            local cx = -hw + ((row % 2 == 1) and hw / 2 or 0)
-            while cx < w + hw do
-                edge(cx - hw / 2, cy - e / 2, cx, cy - e)
-                edge(cx, cy - e, cx + hw / 2, cy - e / 2)
-                edge(cx - hw / 2, cy - e / 2, cx - hw / 2, cy + e / 2)
-                cx = cx + hw
-            end
-            row, cy = row + 1, cy + rowH
-            task.wait() -- one row per frame keeps the boot smooth
-        end
-    end)
-end
-
-local function homeCard(parent, x, y, w, h)
-    local f = new("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = THEME.Card,
-        BackgroundTransparency = 0.12, BorderSizePixel = 0 }, parent)
-    corner(f, 14)
-    stroke(f, THEME.CardStroke, 1, 0.4)
-    return f
-end
-
-local function cardTitle(card, icon, text)
-    makeIcon(card, icon, 22, THEME.Lavender, UDim2.fromOffset(10, 8))
-    return label(card, { Text = text, Font = FONT.Bold, TextSize = 13, Position = UDim2.fromOffset(36, 8), Size = UDim2.new(1, -90, 0, 22) })
 end
 
 function Hub:_buildHome()
     local tab = self.TabByName["Home"]
     local canvas = new("Frame", { Size = UDim2.new(1, -6, 0, 350), BackgroundTransparency = 1 }, tab.Page)
+    -- Preserve the reference bento proportions while allowing narrow mobile viewports to scale the canvas.
+    local homeScale = new("UIScale", { Scale = math.clamp((self.BaseScale or 1) / 0.8, 0.72, 1) }, canvas)
     local displayName = player and player.DisplayName or "Player"
 
     ----------------------------------------------------------------------------
@@ -1064,7 +678,7 @@ function Hub:_buildHome()
     end)
 
     local credits = homeCard(canvas, 0, 156, 190, 192)
-    cardTitle(credits, "👥", "Credits")
+    cardTitle(credits, ICONS.Users, "Credits")
     local function creditRow(y, icon, title, sub, callback)
         local b = new("TextButton", { Position = UDim2.fromOffset(10, y), Size = UDim2.fromOffset(170, 50), BackgroundColor3 = THEME.Row,
             BackgroundTransparency = 0.1, BorderSizePixel = 0, Text = "", AutoButtonColor = false }, credits)
@@ -1079,8 +693,8 @@ function Hub:_buildHome()
             Size = UDim2.new(1, -58, 0, 16) })
         self:_bind(b.MouseButton1Click, function() safe(callback) end)
     end
-    creditRow(38, ICONS.Discord, "Discord", "Join Server", function() self.Callbacks.Discord() end)
-    creditRow(94, ICONS.TikTok, "TikTok", "@nexthub", function() self.Callbacks.TikTok() end)
+    creditRow(38, ICONS.Discord, "Discord", "Join Server", function() safe(self.Callbacks.Discord); self:Notify("Discord", "Invite action requested.", 3) end)
+    creditRow(94, ICONS.TikTok, "TikTok", "@nexthub", function() safe(self.Callbacks.TikTok); self:Notify("TikTok", "Profile link action requested.", 3) end)
     label(credits, { Text = "Developed by Next Hub", Font = FONT.Medium, TextSize = 10, TextColor3 = THEME.Dim,
         AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -10), Size = UDim2.new(1, -20, 0, 16),
         TextXAlignment = Enum.TextXAlignment.Center })
@@ -1089,10 +703,10 @@ function Hub:_buildHome()
     -- right column: hero banner
     ----------------------------------------------------------------------------
     local banner = new("Frame", { Position = UDim2.fromOffset(200, 0), Size = UDim2.fromOffset(526, 104),
-        BackgroundColor3 = Color3.fromRGB(26, 17, 44), BorderSizePixel = 0, ClipsDescendants = true }, canvas)
+        BackgroundColor3 = THEME.Card, BorderSizePixel = 0, ClipsDescendants = true }, canvas)
     corner(banner, 14)
     stroke(banner, THEME.CardStroke, 1, 0.35)
-    new("UIGradient", { Rotation = 0, Color = ColorSequence.new(Color3.fromRGB(34, 20, 62), Color3.fromRGB(22, 15, 36)) }, banner)
+    new("UIGradient", { Rotation = 0, Color = ColorSequence.new(Color3.fromRGB(24, 24, 29), Color3.fromRGB(13, 13, 16)) }, banner)
     buildHexPattern(banner, 526, 104, 24)
 
     -- the cursive title is a picture; a brush-style font stands in until it has loaded
@@ -1116,11 +730,18 @@ function Hub:_buildHome()
 
     local mascot = new("ImageLabel", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -2), Size = UDim2.fromOffset(120, 100),
         BackgroundTransparency = 1, ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit }, banner)
-    loadImage("nh_mascot_v1.png", ASSETS.Mascot, function(id)
-        if not mascot.Parent then return end
-        mascot.Image = id
-        tween(mascot, { ImageTransparency = 0 }, 0.35)
-    end)
+    local mascotAsset = Env.MascotImage
+    if type(mascotAsset) == "string" and mascotAsset ~= "" then
+        mascot.Image = mascotAsset
+        mascot.ImageTransparency = 0
+    else
+        loadImage("nh_mascot_v1.png", ASSETS.Mascot, function(id)
+            if not mascot.Parent then return end
+            mascot.Image = id
+            tween(mascot, { ImageTransparency = 0 }, 0.35)
+        end)
+    end
+    self.MascotImage = mascot
 
     ----------------------------------------------------------------------------
     -- System Overview

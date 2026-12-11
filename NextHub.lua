@@ -231,10 +231,9 @@ function Hub.new(opts)
         DisplayOrder = 60, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parent)
     self.Gui = gui
 
-    -- root window: a CanvasGroup, so the whole window can fade as one piece
-    local root = new("CanvasGroup", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0,
-        GroupTransparency = 1 }, gui)
+    -- root window: use a regular Frame for compatibility with executors that mishandle CanvasGroup
+    local root = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
     corner(root, 18)
     stroke(root, THEME.CardStroke, 1.5, 0.15)
     new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(28, 12, 60), Color3.fromRGB(10, 5, 22)) }, root)
@@ -340,7 +339,6 @@ function Hub.new(opts)
 
     self:_buildFab()
 
-    tween(root, { GroupTransparency = 0 }, 0.3, Enum.EasingStyle.Quint)
     tween(self.Scale, { Scale = self.BaseScale }, 0.3, Enum.EasingStyle.Quint)
     return self
 end
@@ -393,10 +391,8 @@ function Hub:SetVisible(on)
     if on then
         self.Root.Visible = true
         self.Scale.Scale = self.BaseScale * 0.94
-        tween(self.Root, { GroupTransparency = 0 }, 0.25, Enum.EasingStyle.Quint)
         tween(self.Scale, { Scale = self.BaseScale }, 0.25, Enum.EasingStyle.Quint)
     else
-        tween(self.Root, { GroupTransparency = 1 }, 0.2)
         tween(self.Scale, { Scale = self.BaseScale * 0.94 }, 0.2)
         task.delay(0.2, function()
             if not self.Visible and self.Root then self.Root.Visible = false end
@@ -451,8 +447,8 @@ function Hub:AddTab(name, opts)
     local tab = setmetatable({ Hub = self, Name = name, Hidden = opts.Hidden == true,
         Icon = opts.Icon or ICONS[name] or "◆", Counter = 0 }, Tab)
 
-    local group = new("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-        GroupTransparency = 1, Visible = false }, self.Body)
+    local group = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Visible = false }, self.Body)
     local scroll = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
         ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.CardStroke, CanvasSize = UDim2.new(),
         AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y }, group)
@@ -525,17 +521,14 @@ function Hub:SelectTab(name)
 
     task.spawn(function()
         if prev then
-            tween(prev.Group, { GroupTransparency = 1 }, 0.1)
-            task.wait(0.1)
+            prev.Group.Visible = false
         end
         if my ~= self.SwitchToken or not self.Root then return end
         for _, t in ipairs(self.Tabs) do
             if t ~= tab then t.Group.Visible = false end
         end
-        tab.Group.Position = UDim2.fromOffset(0, 10)
-        tab.Group.GroupTransparency = 1
+        tab.Group.Position = UDim2.fromOffset(0, 0)
         tab.Group.Visible = true
-        tween(tab.Group, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) }, 0.22, Enum.EasingStyle.Quint)
         self:_applySearch()
     end)
 end

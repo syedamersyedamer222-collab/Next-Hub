@@ -233,7 +233,10 @@ end
 local function fitScale()
     local cam = workspace.CurrentCamera
     local vp = cam and cam.ViewportSize or Vector2.new(1000, 600)
-    return math.clamp(math.min((vp.X - 24) / BASE_W, (vp.Y - 24) / BASE_H), 0.45, 1.2)
+    -- Allow smaller scales on narrow portrait phones so the full window stays on-screen.
+    local availableW = math.max(1, vp.X - 20)
+    local availableH = math.max(1, vp.Y - 20)
+    return math.clamp(math.min(availableW / BASE_W, availableH / BASE_H), 0.28, 1.15)
 end
 
 function Hub.new(opts)
@@ -249,21 +252,60 @@ function Hub.new(opts)
     self.Visible = true
     self.Title = opts.Title or "Next Hub"
 
-    local parent = opts.Parent
-    if not parent then
-        local ok, ui = pcall(function() return gethui and gethui() end)
-        if ok and ui then parent = ui else
-            local coreOk, core = pcall(function() return game:GetService("CoreGui") end)
-            parent = coreOk and core or nil
+    -- Delta/mobile-safe ScreenGui parenting. Try the executor UI container first,
+    -- then PlayerGui, and finally CoreGui. Verify that parenting actually succeeds.
+    local parentCandidates = {}
+    local function addParent(candidate)
+        if candidate and typeof(candidate) == "Instance" then
+            for _, existing in ipairs(parentCandidates) do
+                if existing == candidate then return end
+            end
+            parentCandidates[#parentCandidates + 1] = candidate
         end
     end
-    local gui = new("ScreenGui", { Name = "NextHubNextGeneration", ResetOnSpawn = false, IgnoreGuiInset = true,
-        DisplayOrder = 60, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parent)
-    self.Gui = gui
+    addParent(opts.Parent)
+    pcall(function()
+        if type(gethui) == "function" then addParent(gethui()) end
+    end)
+    pcall(function()
+        if player then addParent(player:FindFirstChildOfClass("PlayerGui")) end
+    end)
+    pcall(function() addParent(game:GetService("CoreGui")) end)
 
-    -- Root window uses a standard Frame for broad mobile/executor compatibility.
-    local root = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
+    local gui
+    local parentError
+    for _, candidate in ipairs(parentCandidates) do
+        local ok, result = pcall(function()
+            local screen = Instance.new("ScreenGui")
+            screen.Name = "NextHubNextGeneration"
+            screen.ResetOnSpawn = false
+            screen.IgnoreGuiInset = true
+            screen.DisplayOrder = 9999
+            screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+            screen.Enabled = true
+            screen.Parent = candidate
+            assert(screen.Parent == candidate, "ScreenGui parent assignment failed")
+            return screen
+        end)
+        if ok and result then
+            gui = result
+            break
+        else
+            parentError = result
+        end
+    end
+    if not gui then
+        warn("[Next Hub UI] Could not create ScreenGui in Delta: " .. tostring(parentError))
+        error("Next Hub UI could not find a usable GUI parent (gethui, PlayerGui, or CoreGui).")
+    end
+    self.Gui = gui
+    print("[Next Hub UI] ScreenGui mounted: " .. gui.Parent:GetFullName())
+
+    -- Root window uses a standard Frame; keep it visible and centered on mobile.
+    local root = new("Frame", { Name = "NextHubRoot", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(BASE_W, BASE_H),
+        BackgroundColor3 = THEME.Window, BackgroundTransparency = 0, BorderSizePixel = 0,
+        Visible = true, Active = true, ZIndex = 1 }, gui)
     corner(root, 16)
     stroke(root, THEME.CardStroke, 1.5, 0.15)
     new("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(24, 24, 29), Color3.fromRGB(16, 16, 20)) }, root)
@@ -273,15 +315,23 @@ function Hub.new(opts)
     corner(hexLayer, 16)
     self.Root = root
     self.BaseScale = fitScale()
-    self.Scale = new("UIScale", { Scale = self.BaseScale * 0.94 }, root)
+    self.Scale = new("UIScale", { Scale = self.BaseScale }, root)
 
+    local function refreshMobileScale()
+        self.BaseScale = fitScale()
+        if self.Scale then self.Scale.Scale = self.BaseScale end
+    end
     local cam = workspace.CurrentCamera
     if cam then
-        self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), function()
-            self.BaseScale = fitScale()
-            if self.Visible then self.Scale.Scale = self.BaseScale end
-        end)
+        self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), refreshMobileScale)
     end
+    self:_bind(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
+        local current = workspace.CurrentCamera
+        if current then
+            self:_bind(current:GetPropertyChangedSignal("ViewportSize"), refreshMobileScale)
+            refreshMobileScale()
+        end
+    end)
 
     -- header: title + subtitle (left), tab pills (centre), utility icons (right)
     local header = new("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1, Active = true }, root)

@@ -79,7 +79,6 @@ local BASE_W, BASE_H = 860, 500
 -- Small helpers
 --------------------------------------------------------------------------------
 local function new(class, props, parent)
-    -- UI containers use standard Frames for broad mobile/executor compatibility.
     local ok, inst = pcall(Instance.new, class)
     if not ok or not inst then
         warn("[Next Hub UI] could not create " .. tostring(class))
@@ -233,7 +232,6 @@ end
 local function fitScale()
     local cam = workspace.CurrentCamera
     local vp = cam and cam.ViewportSize or Vector2.new(1000, 600)
-    -- Allow smaller scales on narrow portrait phones so the full window stays on-screen.
     local availableW = math.max(1, vp.X - 20)
     local availableH = math.max(1, vp.Y - 20)
     return math.clamp(math.min(availableW / BASE_W, availableH / BASE_H), 0.28, 1.15)
@@ -252,8 +250,7 @@ function Hub.new(opts)
     self.Visible = true
     self.Title = opts.Title or "Next Hub"
 
-    -- Delta/mobile-safe ScreenGui parenting. Try the executor UI container first,
-    -- then PlayerGui, and finally CoreGui. Verify that parenting actually succeeds.
+    -- Delta/mobile-safe ScreenGui mounting: try executor UI, PlayerGui, then CoreGui.
     local parentCandidates = {}
     local function addParent(candidate)
         if candidate and typeof(candidate) == "Instance" then
@@ -272,8 +269,7 @@ function Hub.new(opts)
     end)
     pcall(function() addParent(game:GetService("CoreGui")) end)
 
-    local gui
-    local parentError
+    local gui, parentError
     for _, candidate in ipairs(parentCandidates) do
         local ok, result = pcall(function()
             local screen = Instance.new("ScreenGui")
@@ -287,21 +283,16 @@ function Hub.new(opts)
             assert(screen.Parent == candidate, "ScreenGui parent assignment failed")
             return screen
         end)
-        if ok and result then
-            gui = result
-            break
-        else
-            parentError = result
-        end
+        if ok and result then gui = result; break else parentError = result end
     end
     if not gui then
-        warn("[Next Hub UI] Could not create ScreenGui in Delta: " .. tostring(parentError))
-        error("Next Hub UI could not find a usable GUI parent (gethui, PlayerGui, or CoreGui).")
+        warn("[Next Hub UI] ScreenGui mount failed: " .. tostring(parentError))
+        error("Next Hub UI could not mount to gethui, PlayerGui, or CoreGui.")
     end
     self.Gui = gui
     print("[Next Hub UI] ScreenGui mounted: " .. gui.Parent:GetFullName())
 
-    -- Root window uses a standard Frame; keep it visible and centered on mobile.
+    -- Root window uses a standard Frame and is explicitly visible.
     local root = new("Frame", { Name = "NextHubRoot", AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(BASE_W, BASE_H),
         BackgroundColor3 = THEME.Window, BackgroundTransparency = 0, BorderSizePixel = 0,
@@ -322,9 +313,7 @@ function Hub.new(opts)
         if self.Scale then self.Scale.Scale = self.BaseScale end
     end
     local cam = workspace.CurrentCamera
-    if cam then
-        self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), refreshMobileScale)
-    end
+    if cam then self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), refreshMobileScale) end
     self:_bind(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
         local current = workspace.CurrentCamera
         if current then
@@ -646,39 +635,6 @@ function Hub:AddTab(name, opts)
     return tab
 end
 
-local _fadeDefaults = setmetatable({}, { __mode = "k" })
-local function fadeTabDescendants(root, fadeIn, duration)
-    if not root then return end
-    local items = { root }
-    for _, child in ipairs(root:GetDescendants()) do items[#items + 1] = child end
-    for _, inst in ipairs(items) do
-        local props = {}
-        local class = inst.ClassName
-        if class == "TextLabel" or class == "TextButton" or class == "TextBox" then
-            props.TextTransparency = true
-            props.TextStrokeTransparency = true
-        elseif class == "ImageLabel" or class == "ImageButton" then
-            props.ImageTransparency = true
-        elseif class == "UIStroke" then
-            props.Transparency = true
-        end
-        for property in pairs(props) do
-            local ok, current = pcall(function() return inst[property] end)
-            if ok and type(current) == "number" then
-                _fadeDefaults[inst] = _fadeDefaults[inst] or {}
-                local defaults = _fadeDefaults[inst]
-                if defaults[property] == nil then defaults[property] = current end
-                local target = fadeIn and defaults[property] or 1
-                if fadeIn then pcall(function() inst[property] = 1 end) end
-                pcall(function()
-                    TweenService:Create(inst, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                        { [property] = target }):Play()
-                end)
-            end
-        end
-    end
-end
-
 function Hub:SelectTab(name)
     local tab = self.TabByName[name]
     if not tab or self.ActiveTab == tab then return end
@@ -714,7 +670,6 @@ function Hub:SelectTab(name)
     end)
     if prev and prev.Group then
         local outPos = UDim2.fromOffset(-14 * direction, 6)
-        fadeTabDescendants(prev.Group, false, 0.11)
         tween(prev.Group, { Position = outPos }, 0.11, Enum.EasingStyle.Quint)
         task.delay(0.11, function()
             if my ~= self.SwitchToken or not self.Root then return end
@@ -723,14 +678,12 @@ function Hub:SelectTab(name)
             for _, other in ipairs(self.Tabs) do if other ~= tab then other.Group.Visible = false end end
             tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
             tab.Group.Visible = true
-            fadeTabDescendants(tab.Group, true, 0.26)
             tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
             self:_applySearch()
         end)
     else
         for _, other in ipairs(self.Tabs) do other.Group.Visible = (other == tab) end
         tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
-        fadeTabDescendants(tab.Group, true, 0.26)
         tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
         self:_applySearch()
     end

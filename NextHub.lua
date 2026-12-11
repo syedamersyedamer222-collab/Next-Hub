@@ -79,8 +79,7 @@ local BASE_W, BASE_H = 860, 500
 -- Small helpers
 --------------------------------------------------------------------------------
 local function new(class, props, parent)
-    -- Never let an unsupported CanvasGroup or a bad optional property kill the UI build.
-    if class == "CanvasGroup" then class = "Frame" end
+    -- UI containers use standard Frames for broad mobile/executor compatibility.
     local ok, inst = pcall(Instance.new, class)
     if not ok or not inst then
         warn("[Next Hub UI] could not create " .. tostring(class))
@@ -262,7 +261,7 @@ function Hub.new(opts)
         DisplayOrder = 60, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parent)
     self.Gui = gui
 
-    -- root window: use a regular Frame for compatibility with executors that mishandle CanvasGroup
+    -- Root window uses a standard Frame for broad mobile/executor compatibility.
     local root = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = THEME.Window, BorderSizePixel = 0 }, gui)
     corner(root, 16)
@@ -543,7 +542,7 @@ function Hub:AddTab(name, opts)
     local tab = setmetatable({ Hub = self, Name = name, Hidden = opts.Hidden == true,
         Icon = opts.Icon or ICONS[name] or "", Counter = 0 }, Tab)
 
-    -- Tab content is always a plain Frame (never CanvasGroup) for executor/mobile compatibility.
+    -- Tab content is always a plain Frame for executor/mobile compatibility.
     local group = new("Frame", { Name = "TabContent_" .. tostring(name), Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, self.Body)
     local scroll = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
@@ -597,6 +596,39 @@ function Hub:AddTab(name, opts)
     return tab
 end
 
+local _fadeDefaults = setmetatable({}, { __mode = "k" })
+local function fadeTabDescendants(root, fadeIn, duration)
+    if not root then return end
+    local items = { root }
+    for _, child in ipairs(root:GetDescendants()) do items[#items + 1] = child end
+    for _, inst in ipairs(items) do
+        local props = {}
+        local class = inst.ClassName
+        if class == "TextLabel" or class == "TextButton" or class == "TextBox" then
+            props.TextTransparency = true
+            props.TextStrokeTransparency = true
+        elseif class == "ImageLabel" or class == "ImageButton" then
+            props.ImageTransparency = true
+        elseif class == "UIStroke" then
+            props.Transparency = true
+        end
+        for property in pairs(props) do
+            local ok, current = pcall(function() return inst[property] end)
+            if ok and type(current) == "number" then
+                _fadeDefaults[inst] = _fadeDefaults[inst] or {}
+                local defaults = _fadeDefaults[inst]
+                if defaults[property] == nil then defaults[property] = current end
+                local target = fadeIn and defaults[property] or 1
+                if fadeIn then pcall(function() inst[property] = 1 end) end
+                pcall(function()
+                    TweenService:Create(inst, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                        { [property] = target }):Play()
+                end)
+            end
+        end
+    end
+end
+
 function Hub:SelectTab(name)
     local tab = self.TabByName[name]
     if not tab or self.ActiveTab == tab then return end
@@ -632,6 +664,7 @@ function Hub:SelectTab(name)
     end)
     if prev and prev.Group then
         local outPos = UDim2.fromOffset(-14 * direction, 6)
+        fadeTabDescendants(prev.Group, false, 0.11)
         tween(prev.Group, { Position = outPos }, 0.11, Enum.EasingStyle.Quint)
         task.delay(0.11, function()
             if my ~= self.SwitchToken or not self.Root then return end
@@ -640,12 +673,14 @@ function Hub:SelectTab(name)
             for _, other in ipairs(self.Tabs) do if other ~= tab then other.Group.Visible = false end end
             tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
             tab.Group.Visible = true
+            fadeTabDescendants(tab.Group, true, 0.26)
             tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
             self:_applySearch()
         end)
     else
         for _, other in ipairs(self.Tabs) do other.Group.Visible = (other == tab) end
         tab.Group.Position = UDim2.fromOffset(14 * direction, 6)
+        fadeTabDescendants(tab.Group, true, 0.26)
         tween(tab.Group, { Position = UDim2.fromOffset(0, 0) }, 0.26, Enum.EasingStyle.Quint)
         self:_applySearch()
     end
@@ -2935,3 +2970,5 @@ task.spawn(function()
     if CONFIG.ESP_ENABLED then startESP() end
     log("Ready. Fruit ESP and collection controls are connected to Next Hub.")
 end)
+
+print("[NextHub] Loaded v2")

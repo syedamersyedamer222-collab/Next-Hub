@@ -13,13 +13,20 @@
 local function CreateNextHubUI(Env)
 Env = Env or {}
 
-local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local UIS = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local Stats = game:GetService("Stats")
-local LocalizationService = game:GetService("LocalizationService")
-local player = Players.LocalPlayer
+-- Service lookup is isolated: optional services may be unavailable in some clients.
+local function getServiceSafe(name)
+    local ok, service = pcall(function() return game:GetService(name) end)
+    if ok then return service end
+    warn("[Next Hub UI] service unavailable: " .. tostring(name))
+    return nil
+end
+local Players = getServiceSafe("Players")
+local TweenService = getServiceSafe("TweenService")
+local UIS = getServiceSafe("UserInputService")
+local RunService = getServiceSafe("RunService")
+local Stats = getServiceSafe("Stats")
+local LocalizationService = getServiceSafe("LocalizationService")
+local player = Players and Players.LocalPlayer
 
 --------------------------------------------------------------------------------
 -- Theme
@@ -72,9 +79,20 @@ local BASE_W, BASE_H = 860, 500
 -- Small helpers
 --------------------------------------------------------------------------------
 local function new(class, props, parent)
-    local inst = Instance.new(class)
-    for k, v in pairs(props or {}) do inst[k] = v end
-    if parent then inst.Parent = parent end
+    -- Never let an unsupported CanvasGroup or a bad optional property kill the UI build.
+    if class == "CanvasGroup" then class = "Frame" end
+    local ok, inst = pcall(Instance.new, class)
+    if not ok or not inst then
+        warn("[Next Hub UI] could not create " .. tostring(class))
+        local fallbackOk, fallback = pcall(Instance.new, "Frame")
+        if not fallbackOk then return nil end
+        inst = fallback
+    end
+    for k, v in pairs(props or {}) do
+        local setOk, setErr = pcall(function() inst[k] = v end)
+        if not setOk then warn("[Next Hub UI] property skipped (" .. tostring(k) .. "): " .. tostring(setErr)) end
+    end
+    if parent then pcall(function() inst.Parent = parent end) end
     return inst
 end
 
@@ -97,10 +115,14 @@ local function label(parent, props)
 end
 
 local function tween(inst, props, time, style)
-    local t = TweenService:Create(inst,
-        TweenInfo.new(time or 0.18, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
-    t:Play()
-    return t
+    if not TweenService or not inst then return nil end
+    local ok, t = pcall(function()
+        local result = TweenService:Create(inst,
+            TweenInfo.new(time or 0.18, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
+        result:Play()
+        return result
+    end)
+    return ok and t or nil
 end
 
 local function safe(fn, ...)
@@ -119,12 +141,17 @@ end
 -- an icon is either a glyph (text) or an asset id (image); the result is `size` wide and tall
 local function makeIcon(parent, icon, size, color, pos)
     icon = icon or ""
-    if isImageIcon(icon) then
-        return new("ImageLabel", { BackgroundTransparency = 1, Image = icon, ImageColor3 = color or THEME.Lavender,
-            Size = UDim2.fromOffset(size, size), Position = pos or UDim2.new() }, parent)
-    end
-    return label(parent, { Text = icon, TextSize = size - 4, TextColor3 = color or THEME.Lavender, Font = FONT.Bold,
-        TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromOffset(size, size), Position = pos or UDim2.new() })
+    local ok, result = pcall(function()
+        if isImageIcon(icon) then
+            return new("ImageLabel", { BackgroundTransparency = 1, Image = icon, ImageColor3 = color or THEME.Lavender,
+                Size = UDim2.fromOffset(size, size), Position = pos or UDim2.new() }, parent)
+        end
+        return label(parent, { Text = tostring(icon), TextSize = size - 4, TextColor3 = color or THEME.Lavender, Font = FONT.Bold,
+            TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromOffset(size, size), Position = pos or UDim2.new() }, parent)
+    end)
+    if ok then return result end
+    warn("[Next Hub UI] icon widget skipped: " .. tostring(result))
+    return nil
 end
 
 --------------------------------------------------------------------------------
@@ -226,7 +253,10 @@ function Hub.new(opts)
     local parent = opts.Parent
     if not parent then
         local ok, ui = pcall(function() return gethui and gethui() end)
-        parent = (ok and ui) or game:GetService("CoreGui")
+        if ok and ui then parent = ui else
+            local coreOk, core = pcall(function() return game:GetService("CoreGui") end)
+            parent = coreOk and core or nil
+        end
     end
     local gui = new("ScreenGui", { Name = "NextHubNextGeneration", ResetOnSpawn = false, IgnoreGuiInset = true,
         DisplayOrder = 60, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parent)
@@ -513,8 +543,9 @@ function Hub:AddTab(name, opts)
     local tab = setmetatable({ Hub = self, Name = name, Hidden = opts.Hidden == true,
         Icon = opts.Icon or ICONS[name] or "", Counter = 0 }, Tab)
 
-    local group = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-        Visible = false }, self.Body)
+    -- Tab content is always a plain Frame (never CanvasGroup) for executor/mobile compatibility.
+    local group = new("Frame", { Name = "TabContent_" .. tostring(name), Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, self.Body)
     local scroll = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
         ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.CardStroke, CanvasSize = UDim2.new(),
         AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y }, group)
@@ -542,8 +573,10 @@ function Hub:AddTab(name, opts)
             BackgroundColor3 = THEME.AccentSoft, BackgroundTransparency = 1, Text = (isImageIcon(iconAsset) and "   " or (glyph .. "  ")) .. name, Font = FONT.Medium,
             TextSize = 12, TextColor3 = THEME.Muted, AutoButtonColor = false, LayoutOrder = #self.Tabs }, self.TabStrip)
         if isImageIcon(iconAsset) then
-            new("ImageLabel", { BackgroundTransparency=1, Image=iconAsset, ImageColor3=THEME.AccentBorder,
-                Position=UDim2.fromOffset(10,8), Size=UDim2.fromOffset(16,16), ZIndex=pill.ZIndex+1 }, pill)
+            pcall(function()
+                new("ImageLabel", { BackgroundTransparency=1, Image=iconAsset, ImageColor3=THEME.AccentBorder,
+                    Position=UDim2.fromOffset(10,8), Size=UDim2.fromOffset(16,16), ZIndex=pill.ZIndex+1 }, pill)
+            end)
         end
         corner(pill, 10)
         new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, pill)
@@ -620,7 +653,8 @@ end
 
 function Hub:_buildHome()
     local tab = self.TabByName["Home"]
-    local canvas = new("Frame", { Size = UDim2.new(1, -6, 0, 350), BackgroundTransparency = 1 }, tab.Page)
+    local canvas = new("Frame", { Name = "HomeBentoCanvas", Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(1, -6, 0, 350), BackgroundTransparency = 1, BorderSizePixel = 0 }, tab.Page)
     -- Preserve the reference bento proportions while allowing narrow mobile viewports to scale the canvas.
     local homeScale = new("UIScale", { Scale = math.clamp((self.BaseScale or 1) / 0.8, 0.72, 1) }, canvas)
     local displayName = player and player.DisplayName or "Player"
@@ -638,6 +672,7 @@ function Hub:_buildHome()
     corner(avatar, 12)
     task.spawn(function()
         local ok, img = pcall(function()
+            assert(Players and player, "Players/LocalPlayer unavailable")
             return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
         end)
         if ok and img and avatar.Parent then avatar.Image = img end
@@ -716,10 +751,12 @@ function Hub:_buildHome()
     local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(300, 38), BackgroundTransparency = 1,
         ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit }, banner)
     loadImage("nh_title_v1.png", ASSETS.Title, function(id)
-        if not titleImg.Parent then return end
-        titleImg.Image = id
-        tween(titleImg, { ImageTransparency = 0 }, 0.3)
-        tween(titleFallback, { TextTransparency = 1 }, 0.3)
+        pcall(function()
+            if not titleImg or not titleImg.Parent then return end
+            titleImg.Image = id
+            tween(titleImg, { ImageTransparency = 0 }, 0.3)
+            tween(titleFallback, { TextTransparency = 1 }, 0.3)
+        end)
     end)
 
     greeting = label(banner, { RichText = true, Font = FONT.Medium, TextSize = 13, TextColor3 = THEME.Muted,
@@ -736,9 +773,11 @@ function Hub:_buildHome()
         mascot.ImageTransparency = 0
     else
         loadImage("nh_mascot_v1.png", ASSETS.Mascot, function(id)
-            if not mascot.Parent then return end
-            mascot.Image = id
-            tween(mascot, { ImageTransparency = 0 }, 0.35)
+            pcall(function()
+                if not mascot or not mascot.Parent then return end
+                mascot.Image = id
+                tween(mascot, { ImageTransparency = 0 }, 0.35)
+            end)
         end)
     end
     self.MascotImage = mascot
@@ -774,7 +813,10 @@ function Hub:_buildHome()
     local okName, execName = pcall(function() return identifyexecutor and identifyexecutor() end)
     execValue.Text = (okName and type(execName) == "string" and execName ~= "") and execName or "Unknown"
     task.spawn(function()
-        local ok, code = pcall(function() return LocalizationService:GetCountryRegionForPlayerAsync(player) end)
+        local ok, code = pcall(function()
+            assert(LocalizationService and player, "region service unavailable")
+            return LocalizationService:GetCountryRegionForPlayerAsync(player)
+        end)
         if ok and type(code) == "string" and sys.Parent then regionValue.Text = code end
     end)
 
@@ -849,8 +891,13 @@ function Hub:_buildHome()
         if slowTimer >= 1 then
             slowTimer = 0
             playtime.Text = formatTime(os.clock() - self.Started)
-            playersLabel.Text = ("%d / %d"):format(#Players:GetPlayers(), Players.MaxPlayers)
-            local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+            pcall(function()
+                if Players then playersLabel.Text = ("%d / %d"):format(#Players:GetPlayers(), Players.MaxPlayers) end
+            end)
+            local ok, ping = pcall(function()
+                assert(Stats, "Stats service unavailable")
+                return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+            end)
             if ok and ping then
                 pingValue.Text = math.floor(ping + 0.5) .. " ms"
                 pingSub.Text = (ping <= 60) and "EXCELLENT" or ((ping <= 120) and "GOOD" or "HIGH")
@@ -1496,17 +1543,23 @@ local LOGO_PNG = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAABRwElEQVR42rW9d5
 --------------------------------------------------------------------------------
 -- SECTION 3: UTILITIES
 --------------------------------------------------------------------------------
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UIS = game:GetService("UserInputService")
-local VIM = game:GetService("VirtualInputManager")
-local GuiService = game:GetService("GuiService")
+local function engineServiceSafe(name)
+    local ok, service = pcall(function() return game:GetService(name) end)
+    return ok and service or nil
+end
+local Players = engineServiceSafe("Players")
+local RunService = engineServiceSafe("RunService")
+local TweenService = engineServiceSafe("TweenService")
+local UIS = engineServiceSafe("UserInputService")
+local VIM = engineServiceSafe("VirtualInputManager")
+local GuiService = engineServiceSafe("GuiService")
 local player = Players.LocalPlayer
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local parentGui = (gethui and gethui()) or game:GetService("CoreGui")
+local parentGui
+pcall(function() if gethui then parentGui = gethui() end end)
+if not parentGui then pcall(function() parentGui = game:GetService("CoreGui") end) end
 
 -- Only one copy runs at a time: if the script is executed again (autoexecute + reload link, or a
 -- second manual run), the old copy is shut down first so there are no double windows or labels.
@@ -1613,7 +1666,8 @@ end
 
 -- Saved settings: toggles and numbers are written to a small file and read back on the next run,
 -- so a server hop (or a re-execute) keeps everything as you left it.
-local HttpService = game:GetService("HttpService")
+local HttpService
+pcall(function() HttpService = game:GetService("HttpService") end)
 local Settings = {}
 local canSaveFile = (writefile ~= nil) and (readfile ~= nil) and (isfile ~= nil)
 
@@ -1970,7 +2024,8 @@ if CONFIG.AUTO_MESH_INDEX then
     task.spawn(function()
         pcall(function()
             local n = 0
-            for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+            local replicatedStorage = game:GetService("ReplicatedStorage")
+            for _, d in ipairs(replicatedStorage:GetDescendants()) do
                 n = n + 1
                 if n % 1500 == 0 then task.wait() end
                 if d:IsA("Model") or d:IsA("Folder") or d:IsA("Tool") then

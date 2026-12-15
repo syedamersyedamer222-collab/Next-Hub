@@ -2944,13 +2944,26 @@ function Hub.new(opts)
     self.BaseScale = fitScale()
     self.Scale = new("UIScale", { Scale = self.BaseScale * 0.94 }, root)
 
-    local cam = workspace.CurrentCamera
-    if cam then
+    local function bindViewportCamera(cam)
+        if not cam then return end
         self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), function()
             self.BaseScale = fitScale()
-            if self.Visible then self.Scale.Scale = self.BaseScale end
+            if self.Visible and self.Scale then self.Scale.Scale = self.BaseScale end
+            -- Keep the window inside the newly-sized viewport after rotation/resizing.
+            local vp = cam.ViewportSize
+            local halfW = (self.Root.AbsoluteSize.X * self.BaseScale) / 2
+            local halfH = (self.Root.AbsoluteSize.Y * self.BaseScale) / 2
+            local x = math.clamp(self.Root.AbsolutePosition.X + self.Root.AbsoluteSize.X / 2, halfW + 4, math.max(halfW + 4, vp.X - halfW - 4))
+            local y = math.clamp(self.Root.AbsolutePosition.Y + self.Root.AbsoluteSize.Y / 2, halfH + 4, math.max(halfH + 4, vp.Y - halfH - 4))
+            self.Root.Position = UDim2.fromOffset(x, y)
         end)
     end
+    bindViewportCamera(workspace.CurrentCamera)
+    self:_bind(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
+        bindViewportCamera(workspace.CurrentCamera)
+        self.BaseScale = fitScale()
+        if self.Visible and self.Scale then self.Scale.Scale = self.BaseScale end
+    end)
 
     -- header: title + subtitle (left), tab pills (centre), utility icons (right)
     local header = new("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1, Active = true }, root)
@@ -3034,7 +3047,14 @@ function Hub.new(opts)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch) then
             local d = input.Position - dragStart
-            root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            local camNow = workspace.CurrentCamera
+            local vp = camNow and camNow.ViewportSize or Vector2.new(800, 600)
+            local halfW, halfH = root.AbsoluteSize.X / 2, root.AbsoluteSize.Y / 2
+            local cx = (startPos.X.Scale * vp.X) + startPos.X.Offset + d.X
+            local cy = (startPos.Y.Scale * vp.Y) + startPos.Y.Offset + d.Y
+            cx = math.clamp(cx, halfW + 4, math.max(halfW + 4, vp.X - halfW - 4))
+            cy = math.clamp(cy, halfH + 4, math.max(halfH + 4, vp.Y - halfH - 4))
+            root.Position = UDim2.fromOffset(cx, cy)
         end
     end)
 
@@ -3094,7 +3114,13 @@ function Hub:_buildFab()
             local d = input.Position - dragStart
             if d.Magnitude > 6 then moved = true end
             if moved then
-                fab.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+                local camNow = workspace.CurrentCamera
+                local vp = camNow and camNow.ViewportSize or Vector2.new(800, 600)
+                local x = (startPos.X.Scale * vp.X) + startPos.X.Offset + d.X
+                local y = (startPos.Y.Scale * vp.Y) + startPos.Y.Offset + d.Y
+                x = math.clamp(x, 4, math.max(4, vp.X - fab.AbsoluteSize.X - 4))
+                y = math.clamp(y, 4, math.max(4, vp.Y - fab.AbsoluteSize.Y - 4))
+                fab.Position = UDim2.fromOffset(x, y)
             end
         end
     end)

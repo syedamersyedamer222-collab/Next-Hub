@@ -2704,7 +2704,7 @@ local THEME = {
     LabelOff = Color3.fromRGB(194, 197, 205),
     Dim = Color3.fromRGB(132, 136, 146),
     Green = Color3.fromRGB(52, 211, 153),
-    Amber = Color3.fromRGB(251, 191, 36),
+    Amber = Color3.fromRGB(205, 208, 215),
     Red = Color3.fromRGB(248, 113, 113),
     ToggleOff = Color3.fromRGB(55, 55, 64),
     KnobOff = Color3.fromRGB(155, 159, 169),
@@ -2720,11 +2720,11 @@ local FONT = {
 
 -- Icons are plain glyphs. To use real icon images, pass Env.Icons = { Home = "rbxassetid://123", ... }
 local ICONS = {
-    Home = "🏠", ESP = "👁", Teleport = "🛰", Farm = "🌾", ["Sub Farm"] = "⚔", ["Sea Event"] = "⛵",
-    Player = "👤", ["Dragon Update"] = "🐉", Dungeon = "🗝", Trials = "🌀", Travel = "🧭",
-    ["Tiktok Shop"] = "🛒", Misc = "🧩", Webhook = "🔗", Settings = "⚙",
-    Search = "🔍", Save = "💾", Users = "👥", Gear = "⚙", Pin = "📌", Eye = "👁", Clock = "⏱",
-    Shield = "🛡", Crown = "♛", Discord = "💬", TikTok = "🎵", Grid = "▦", Pulse = "〰", Chevron = "›",
+    Home = "⌂", ESP = "◎", Teleport = "⇄", Farm = "⌁", ["Sub Farm"] = "⚔", ["Sea Event"] = "≈",
+    Player = "◉", ["Dragon Update"] = "◇", Dungeon = "▣", Trials = "◌", Travel = "➤",
+    ["Tiktok Shop"] = "▤", Misc = "▦", Webhook = "↗", Settings = "⚙",
+    Search = "⌕", Save = "▣", Users = "♙", Gear = "⚙", Pin = "⌖", Eye = "◉", Clock = "◷",
+    Shield = "◇", Crown = "♛", Discord = "◉", TikTok = "♪", Grid = "▦", Pulse = "∿", Chevron = "›",
 }
 for k, v in pairs(Env.Icons or {}) do ICONS[k] = v end
 
@@ -2924,7 +2924,7 @@ function Hub.new(opts)
     local sub = label(header, { Font = FONT.Regular, TextSize = 12, Position = UDim2.fromOffset(22, 36),
         Size = UDim2.fromOffset(190, 18), RichText = true })
     sub.Text = ('<font color="rgb(220,223,230)">Blox Fruit</font><font color="rgb(150,154,164)"> · </font>'
-        .. '<font color="rgb(52,211,153)">v.1.0</font><font color="rgb(150,154,164)"> · </font>'
+        .. '<font color="rgb(205,208,215)">v.1.0</font><font color="rgb(150,154,164)"> · </font>'
         .. '<font color="rgb(166,170,180)">%s</font>'):format(os.date("%A"))
 
     self.TabStrip = new("ScrollingFrame", { Position = UDim2.fromOffset(214, 13), Size = UDim2.fromOffset(318, 38),
@@ -3724,7 +3724,7 @@ function Hub:_buildHome()
         local shown = hidden and "••••••••" or displayName
         nameLabel.Text = shown
         if greeting then
-            greeting.Text = ('Welcome back, <font color="rgb(240,236,255)"><b>%s</b></font>'):format(hidden and "•••••••••" or displayName)
+            greeting.Text = ('Welcome back, <font color="rgb(245,246,248)"><b>%s</b></font>'):format(hidden and "•••••••••" or displayName)
         end
         eye.TextColor3 = hidden and THEME.AccentBorder or THEME.Muted
     end
@@ -3768,7 +3768,7 @@ function Hub:_buildHome()
     -- the cursive title is a picture; a brush-style font stands in until it has loaded
     local titleFallback = label(banner, { RichText = true, Font = Enum.Font.PermanentMarker, TextSize = 30, Rotation = -3,
         Position = UDim2.fromOffset(18, 10), Size = UDim2.fromOffset(330, 42),
-        Text = '<font color="rgb(176,148,255)">NEXT</font> <font color="rgb(244,241,252)">GENERATION</font>' })
+        Text = '<font color="rgb(245,246,248)">NEXT</font> <font color="rgb(205,208,215)">GENERATION</font>' })
     local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 12), Size = UDim2.fromOffset(300, 38), BackgroundTransparency = 1,
         ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit }, banner)
     loadImage("nh_title_v1.png", ASSETS.Title, function(id)

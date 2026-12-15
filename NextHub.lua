@@ -2896,7 +2896,12 @@ local function formatTime(sec)
 end
 
 function Hub:_bind(signal, fn)
-    local c = signal:Connect(fn)
+    if not self._alive or not signal or type(fn) ~= "function" then return nil end
+    local c = signal:Connect(function(...)
+        if not self._alive then return end
+        local ok, err = pcall(fn, ...)
+        if not ok then warn("[Next Hub] guarded callback: " .. tostring(err)) end
+    end)
     self.Conns[#self.Conns + 1] = c
     return c
 end
@@ -2920,6 +2925,10 @@ function Hub.new(opts)
     opts = opts or {}
     local self = setmetatable({}, Hub)
     self.Opts = opts
+    self._alive = true
+    self._homeBuildStarted = false
+    self._homeBuildComplete = false
+    self._homeBuildToken = 0
     self.Callbacks = setmetatable(opts.Callbacks or {}, { __index = function() return noop end })
     self.Conns, self.Tabs, self.TabByName = {}, {}, {}
     self.TransparencyCache = setmetatable({}, { __mode = "k" })
@@ -3150,6 +3159,13 @@ function Hub:SetVisible(on)
 end
 
 function Hub:Destroy()
+    if not self._alive then return end
+    self._alive = false
+    self._homeBuildToken = (self._homeBuildToken or 0) + 1
+    if self.ActiveUI and self.ActiveUI.MoreConn then
+        pcall(function() self.ActiveUI.MoreConn:Disconnect() end)
+        self.ActiveUI.MoreConn = nil
+    end
     for _, c in ipairs(self.Conns) do pcall(function() c:Disconnect() end) end
     self.Conns = {}
     self.TransparencyCache = nil
@@ -3299,7 +3315,9 @@ function Hub:AddTab(name, opts)
 end
 
 local function pageTransparencies(hub, page, entering)
+    if not hub or not hub._alive or not page or not page.Parent then return end
     local cache = hub.TransparencyCache
+    if not cache then return end
     for _, obj in ipairs(page:GetDescendants()) do
         local saved = cache[obj]
         if not saved then
@@ -3330,6 +3348,7 @@ local function pageTransparencies(hub, page, entering)
 end
 
 function Hub:SelectTab(name)
+    if not self._alive or not self.Root then return end
     local tab = self.TabByName[name]
     if not tab or self.ActiveTab == tab then return end
     local prev = self.ActiveTab
@@ -3968,7 +3987,7 @@ function Hub:_buildHome()
     local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 9), Size = UDim2.fromOffset(330, 42), BackgroundTransparency = 1,
         ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit, ImageColor3 = Color3.fromRGB(245, 246, 248) }, banner)
     loadImage("nh_title_v2.png", ASSETS.Title, function(id)
-        if not titleImg.Parent then return end
+        if not self._alive or not titleImg.Parent then return end
         titleImg.Image = id
         tween(titleImg, { ImageTransparency = 0 }, 0.3)
         tween(titleFallback, { TextTransparency = 1 }, 0.3)
@@ -3983,7 +4002,7 @@ function Hub:_buildHome()
     local mascot = new("ImageLabel", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, 0), Size = UDim2.fromOffset(126, 120),
         BackgroundTransparency = 1, ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit, ImageColor3 = Color3.fromRGB(255, 255, 255) }, banner)
     loadImage("nh_mascot_v1.png", ASSETS.Mascot, function(id)
-        if not mascot.Parent then return end
+        if not self._alive or not mascot.Parent then return end
         mascot.Image = id
         tween(mascot, { ImageTransparency = 0 }, 0.35)
     end)
@@ -4087,26 +4106,29 @@ function Hub:_buildHome()
     ----------------------------------------------------------------------------
     local frames, fpsTimer, slowTimer = 0, 0, 1
     self:_bind(RunService.Heartbeat, function(dt)
+        if not self._alive or not canvas.Parent then return end
         frames, fpsTimer, slowTimer = frames + 1, fpsTimer + dt, slowTimer + dt
         if fpsTimer >= 0.5 then
             local fps = math.floor(frames / fpsTimer + 0.5)
             frames, fpsTimer = 0, 0
-            fpsValue.Text = tostring(fps)
-            if self.FabFPS then self.FabFPS.Text = "FPS " .. tostring(fps) end
+            if fpsValue and fpsValue.Parent then fpsValue.Text = tostring(fps) end
+            if self.FabFPS and self.FabFPS.Parent then self.FabFPS.Text = "FPS " .. tostring(fps) end
             local text, color = "LOW", THEME.Amber
             if fps >= 55 then text, color = "EXCELLENT", THEME.Green elseif fps >= 30 then text, color = "GOOD", THEME.Green end
-            fpsSub.Text, fpsSub.TextColor3 = text, color
+            if fpsSub and fpsSub.Parent then fpsSub.Text, fpsSub.TextColor3 = text, color end
         end
         if slowTimer >= 1 then
             slowTimer = 0
-            playtime.Text = formatTime(os.clock() - self.Started)
-            playersLabel.Text = ("%d / %d"):format(#Players:GetPlayers(), Players.MaxPlayers)
+            if playtime and playtime.Parent then playtime.Text = formatTime(os.clock() - self.Started) end
+            if playersLabel and playersLabel.Parent then playersLabel.Text = ("%d / %d"):format(#Players:GetPlayers(), Players.MaxPlayers) end
             local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
             if ok and ping then
-                pingValue.Text = math.floor(ping + 0.5) .. " ms"
-                if self.FabPing then self.FabPing.Text = "PING " .. tostring(math.floor(ping + 0.5)) end
-                pingSub.Text = (ping <= 60) and "EXCELLENT" or ((ping <= 120) and "GOOD" or "HIGH")
-                pingSub.TextColor3 = THEME.Amber
+                if pingValue and pingValue.Parent then pingValue.Text = math.floor(ping + 0.5) .. " ms" end
+                if self.FabPing and self.FabPing.Parent then self.FabPing.Text = "PING " .. tostring(math.floor(ping + 0.5)) end
+                if pingSub and pingSub.Parent then
+                    pingSub.Text = (ping <= 60) and "EXCELLENT" or ((ping <= 120) and "GOOD" or "HIGH")
+                    pingSub.TextColor3 = THEME.Amber
+                end
             end
         end
     end)
@@ -4114,8 +4136,13 @@ end
 
 -- the chips under "Active Functions": every real toggle that is switched on
 function Hub:_refreshActive()
+    if not self._alive then return end
     local ui = self.ActiveUI
-    if not ui or not ui.Chips.Parent then return end
+    if not ui or not ui.Chips or not ui.Chips.Parent then return end
+    if ui.MoreConn then
+        pcall(function() ui.MoreConn:Disconnect() end)
+        ui.MoreConn = nil
+    end
     for _, c in ipairs(ui.Chips:GetChildren()) do
         if c:IsA("GuiObject") then c:Destroy() end
     end
@@ -4141,7 +4168,8 @@ function Hub:_refreshActive()
     for i = 1, math.min(limit, #names) do chip(names[i], i) end
     if #names > limit then
         local more = chip(("+%d more"):format(#names - limit), limit + 1, true)
-        self:_bind(more.MouseButton1Click, function()
+        ui.MoreConn = more.MouseButton1Click:Connect(function()
+            if not self._alive or not more.Parent then return end
             ui.Expanded = true
             self:_refreshActive()
         end)
@@ -4340,12 +4368,24 @@ function Hub:_buildDashboard()
     self:AddTab("Teleport")      -- original Next Joiner controls
     self:AddTab("Settings", { Hidden = true })
     self:SelectTab("Home")
+    if self._homeBuildStarted then return end
+    self._homeBuildStarted = true
+    local buildToken = (self._homeBuildToken or 0) + 1
+    self._homeBuildToken = buildToken
     task.spawn(function()
-        self:_buildHome()
+        if not self._alive or not self.Root or self._homeBuildToken ~= buildToken then return end
+        local ok, err = pcall(function() self:_buildHome() end)
+        if not ok then
+            warn("[Next Hub] Home dashboard build failed: " .. tostring(err))
+            self._homeBuildStarted = false
+            return
+        end
+        self._homeBuildComplete = true
         for _, spec in ipairs(STUBS) do
-            if not self.Root then return end
+            if not self._alive or not self.Root or self._homeBuildToken ~= buildToken then return end
             task.wait()
-            self:_buildStub(spec)
+            local tabOk, tabErr = pcall(function() self:_buildStub(spec) end)
+            if not tabOk then warn("[Next Hub] tab build failed (" .. tostring(spec.Name) .. "): " .. tostring(tabErr)) end
         end
     end)
 end

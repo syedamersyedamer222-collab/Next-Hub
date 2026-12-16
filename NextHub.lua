@@ -547,9 +547,15 @@ end
 
 -- One tween helper for the whole script: Quart (or Quint) easing, about 0.2-0.3s
 local function tween(inst, props, time, style)
-    local t = TweenService:Create(inst,
-        TweenInfo.new(time or CONFIG.ANIM.TIME, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
-    t:Play()
+    -- UI callbacks can race with tab destruction on mobile executors. A failed tween
+    -- must not abort the callback that owns the UI state.
+    if not inst or not props then return nil end
+    local ok, t = pcall(function()
+        return TweenService:Create(inst,
+            TweenInfo.new(time or CONFIG.ANIM.TIME, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
+    end)
+    if not ok or not t then return nil end
+    pcall(function() t:Play() end)
     return t
 end
 
@@ -1209,6 +1215,8 @@ end
 --------------------------------------------------------------------------------
 local Fruits = {}      -- top-level fruit object -> info (or a pending reservation)
 local rejected = {}    -- objects we looked at and decided are not fruits
+-- Fruit Instances are weak keys: removed/replaced drops must not accumulate for the whole session.
+local attempted = setmetatable({}, { __mode = "k" })
 local espActive = false
 local espGeneration = 0 -- invalidates scans and per-fruit workers from an older ESP session
 local autoKick = function() end   -- replaced in SECTION 8
@@ -1356,7 +1364,8 @@ local function removeFruit(top)
     local info = Fruits[top]
     Fruits[top] = nil
     rejected[top] = nil
-    if info and info.bb then info.bb:Destroy() end
+    attempted[top] = nil -- a re-added fruit instance is eligible again
+    if info and info.bb then pcall(function() info.bb:Destroy() end) end
 end
 
 local function addFruit(top, generation)
@@ -1836,7 +1845,6 @@ end
 
 -- ---------- Auto Collect ----------
 local autoRunning = false
-local attempted = {}
 
 -- Called whenever a fruit is added; the token cancels stale workers after quick off/on taps.
 autoKick = function()
@@ -3413,6 +3421,7 @@ end
 function Hub:Destroy()
     if not self._alive then return end
     self._alive = false
+    self.SwitchToken = (self.SwitchToken or 0) + 1
     self._homeBuildToken = (self._homeBuildToken or 0) + 1
     if self.ActiveUI and self.ActiveUI.MoreConn then
         pcall(function() self.ActiveUI.MoreConn:Disconnect() end)
@@ -3570,37 +3579,11 @@ function Hub:AddTab(name, opts)
     return tab
 end
 
+-- Do not tween every descendant on every tab switch. On mobile this creates
+-- hundreds of short-lived Tween objects per transition and can starve UI rendering.
+-- SelectTab performs the directional slide on the page container instead.
 local function pageTransparencies(hub, page, entering)
-    if not hub or not hub._alive or not page or not page.Parent then return end
-    local cache = hub.TransparencyCache
-    if not cache then return end
-    for _, obj in ipairs(page:GetDescendants()) do
-        local saved = cache[obj]
-        if not saved then
-            saved = {}
-            if obj:IsA("GuiObject") then saved.BackgroundTransparency = obj.BackgroundTransparency end
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                saved.TextTransparency = obj.TextTransparency
-            end
-            if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
-                saved.ImageTransparency = obj.ImageTransparency
-            end
-            if obj:IsA("UIStroke") then saved.Transparency = obj.Transparency end
-            cache[obj] = saved
-        end
-        local props = {}
-        for property, target in pairs(saved) do
-            if entering then
-                local initial = (property == "BackgroundTransparency" or property == "TextTransparency"
-                    or property == "ImageTransparency" or property == "Transparency") and 1 or target
-                pcall(function() obj[property] = initial end)
-                props[property] = target
-            else
-                props[property] = 1
-            end
-        end
-        if next(props) then tween(obj, props, 0.17, Enum.EasingStyle.Quint) end
-    end
+    return
 end
 
 function Hub:SelectTab(name)
@@ -3632,7 +3615,7 @@ function Hub:SelectTab(name)
     -- Smoothly centre the selected tab, including when the strip is scrolled on mobile.
     task.defer(function()
         local pill, strip = tab.Pill, self.TabStrip
-        if self._alive and self.Root and pill and strip and pill.Parent and self.Scale then
+        if self._alive and my == self.SwitchToken and self.Root and pill and strip and pill.Parent and self.Scale then
             local rel = (pill.AbsolutePosition.X - strip.AbsolutePosition.X) / self.Scale.Scale + strip.CanvasPosition.X
             local target = math.max(0, rel - (strip.AbsoluteSize.X / self.Scale.Scale - pill.AbsoluteSize.X / self.Scale.Scale) / 2)
             tween(strip, { CanvasPosition = Vector2.new(target, 0) }, 0.2, Enum.EasingStyle.Quint)

@@ -4223,18 +4223,25 @@ function Hub:_buildHome()
         Color3.fromRGB(49, 49, 57), Color3.fromRGB(25, 25, 31)) }, banner)
     buildHexPattern(banner, 526, 104, 24)
 
-    -- the cursive title is a picture; a brush-style font stands in until it has loaded
-    local titleFallback = label(banner, { RichText = true, Font = Enum.Font.PermanentMarker, TextSize = 27, Rotation = 0,
-        Position = UDim2.fromOffset(18, 10), Size = UDim2.fromOffset(300, 38),
-        Text = '<font color="rgb(245,246,248)">NEXT</font> <font color="rgb(205,208,215)">GENERATION</font>' })
-    local titleImg = new("ImageLabel", { Position = UDim2.fromOffset(16, 9), Size = UDim2.fromOffset(330, 42), BackgroundTransparency = 1,
-        ImageTransparency = 1, ScaleType = Enum.ScaleType.Fit, ImageColor3 = Color3.fromRGB(245, 246, 248) }, banner)
-    loadImage("nh_title_v2.png", ASSETS.Title, function(id)
-        if not self._alive or not titleImg.Parent then return end
-        titleImg.Image = id
-        tween(titleImg, { ImageTransparency = 0 }, 0.3)
-        tween(titleFallback, { TextTransparency = 1 }, 0.3)
+    -- Quantum's supplied Ayaha font asset is used for the decorative hero title.
+    -- Keep a built-in fallback because some executors may not resolve custom font assets.
+    local AYaha_FONT_ASSET = "rbxasset://a59bfe7a7eb79357a3e6dbe6f1fc75ad/Ayaha.ttf"
+    local ayahaFontFace
+    local ayahaFontOK, ayahaResult = pcall(function()
+        return Font.new(AYaha_FONT_ASSET, Enum.FontWeight.Regular, Enum.FontStyle.Normal)
     end)
+    if ayahaFontOK then
+        ayahaFontFace = ayahaResult
+    else
+        warn("[Next Hub UI] Ayaha font unavailable; using PermanentMarker fallback: " .. tostring(ayahaResult))
+    end
+
+    local titleFallback = label(banner, { RichText = true, Font = Enum.Font.PermanentMarker, TextSize = 34, Rotation = 0,
+        Position = UDim2.fromOffset(18, 5), Size = UDim2.fromOffset(390, 46),
+        Text = '<font color="rgb(245,246,248)">NEXT</font> <font color="rgb(205,208,215)">GENERATION</font>' })
+    if ayahaFontFace then
+        pcall(function() titleFallback.FontFace = ayahaFontFace end)
+    end
 
     greeting = label(banner, { RichText = true, Font = FONT.Medium, TextSize = 13, TextColor3 = THEME.Muted,
         Position = UDim2.fromOffset(18, 58), Size = UDim2.fromOffset(330, 18) })

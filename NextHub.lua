@@ -513,8 +513,15 @@ end
 -- Connection manager: every RBXScriptConnection is stored in a named group, so a toggle or
 -- the Close button can disconnect a whole group at once (no leaks).
 local Conns = { groups = {} }
+local running = true -- false once the script is unloaded; declared before all async workers
 
 function Conns.add(group, conn)
+    -- A worker can finish after unload (for example, after a WaitForChild timeout).
+    -- Never allow it to register a fresh live connection once the script is stopping.
+    if not running then
+        if conn then pcall(function() conn:Disconnect() end) end
+        return conn
+    end
     local g = Conns.groups[group]
     if not g then
         g = {}
@@ -869,8 +876,12 @@ local function modelCenter(m)
     local xs, ys, zs = {}, {}, {}
     local n = 0
     for _, d in ipairs(m:GetDescendants()) do
+        if not running then return nil end
         n = n + 1
-        if n % 800 == 0 then task.wait() end -- micro-yield on big models
+        if n % 800 == 0 then
+            task.wait() -- micro-yield on big models
+            if not running then return nil end
+        end
         if d:IsA("BasePart") and #xs < 3000 then
             local pp = d.Position
             xs[#xs + 1], ys[#ys + 1], zs[#zs + 1] = pp.X, pp.Y, pp.Z
@@ -894,7 +905,7 @@ end
 
 -- an island that only exists as a model in workspace.Map (Cake Land, Chocolate, Ice Cream, Peanut)
 local function addMapModel(m)
-    if not m:IsA("Model") then return end
+    if not running or not m:IsA("Model") then return end
     local key = norm(m.Name)
     if not isWantedIsland(key) then return end
     for k in pairs(islandNames) do
@@ -902,8 +913,9 @@ local function addMapModel(m)
     end
     islandNames[key] = true -- reserve now so it isn't added twice while the centre is computed
     task.spawn(function()
+        if not running then islandNames[key] = nil return end
         local pos = modelCenter(m)
-        if pos and m.Parent then
+        if running and pos and m.Parent then
             Islands[m] = { name = ISLAND_DISPLAY[key] or m.Name, pos = pos }
         else
             islandNames[key] = nil
@@ -919,23 +931,35 @@ local function dropIsland(inst)
 end
 
 local function startIslands()
+    if not running then return end
     task.spawn(function()
         local origin = workspace:FindFirstChild("_WorldOrigin") or workspace:WaitForChild("_WorldOrigin", 10)
+        if not running then return end
         local locs = origin and (origin:FindFirstChild("Locations") or origin:WaitForChild("Locations", 10))
+        if not running then return end
         if locs then
             for i, part in ipairs(locs:GetChildren()) do
+                if not running then return end
                 addLocationPart(part)
                 if i % 25 == 0 then task.wait() end
             end
+            if not running then return end
             Conns.add("islands", locs.ChildAdded:Connect(addLocationPart))
             Conns.add("islands", locs.ChildRemoved:Connect(dropIsland))
         end
+        if not running then return end
         local map = workspace:FindFirstChild("Map") or workspace:WaitForChild("Map", 10)
+        if not running then return end
         if map then
-            for _, m in ipairs(map:GetChildren()) do addMapModel(m) end
+            for _, m in ipairs(map:GetChildren()) do
+                if not running then return end
+                addMapModel(m)
+            end
+            if not running then return end
             Conns.add("islands", map.ChildAdded:Connect(addMapModel))
             Conns.add("islands", map.ChildRemoved:Connect(dropIsland))
         end
+        if not running then return end
         local count = 0
         for _ in pairs(Islands) do count = count + 1 end
         log("Islands cached:", count)
@@ -983,8 +1007,12 @@ if CONFIG.AUTO_MESH_INDEX then
         pcall(function()
             local n = 0
             for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+                if not running then break end
                 n = n + 1
-                if n % 1500 == 0 then task.wait() end
+                if n % 1500 == 0 then
+                    task.wait()
+                    if not running then break end
+                end
                 if d:IsA("Model") or d:IsA("Folder") or d:IsA("Tool") then
                     local pn = pairName(d.Name)
                     local k = pn and stripFruit(pn) or stripFruit(d.Name)
@@ -1179,10 +1207,10 @@ end
 --------------------------------------------------------------------------------
 -- SECTION 7: ESP  (event driven: ChildAdded / ChildRemoved feed a cached table)
 --------------------------------------------------------------------------------
-local Fruits = {}      -- top-level fruit object -> info (the cache)
+local Fruits = {}      -- top-level fruit object -> info (or a pending reservation)
 local rejected = {}    -- objects we looked at and decided are not fruits
-local running = true   -- false once the hub is closed
 local espActive = false
+local espGeneration = 0 -- invalidates scans and per-fruit workers from an older ESP session
 local autoKick = function() end   -- replaced in SECTION 8
 
 -- Things sitting directly in workspace that are never fruits
@@ -1210,18 +1238,29 @@ local function getAdornee(o)
 end
 
 -- Waits for a fruit's parts to arrive: reacts to DescendantAdded instead of scanning the workspace
-local function waitForAdornee(top, timeout)
+local function waitForAdornee(top, timeout, shouldContinue)
+    local function active()
+        return running and top.Parent ~= nil and (not shouldContinue or shouldContinue())
+    end
+    if not active() then return nil end
     local a = getAdornee(top)
     if a then return a end
     local conn = top.DescendantAdded:Connect(function()
-        a = a or getAdornee(top)
+        if active() and not a then a = getAdornee(top) end
     end)
-    local t = 0
-    while not a and t < timeout and running do
-        task.wait(0.05)
-        t = t + 0.05
+    local ok, err = pcall(function()
+        local t = 0
+        while not a and t < timeout and active() do
+            task.wait(0.05)
+            t = t + 0.05
+        end
+    end)
+    pcall(function() conn:Disconnect() end)
+    if not ok then
+        if active() and CONFIG.DEBUG then warn("[NextHub] Fruit-part wait failed: " .. tostring(err)) end
+        return nil
     end
-    conn:Disconnect()
+    if not active() then return nil end
     return a or getAdornee(top)
 end
 
@@ -1305,7 +1344,11 @@ local function createEsp(top, adornee, name, unknown)
     info.infoLabel = makeLabel(bb, CONFIG.TEXT.INFO_SIZE, E.INFO_HEIGHT)
     info.infoLabel.TextColor3 = CONFIG.COLORS.Info
 
-    applyIdentity(info)
+    local ok, err = pcall(applyIdentity, info)
+    if not ok then
+        pcall(function() bb:Destroy() end)
+        error(err)
+    end
     return info
 end
 
@@ -1316,46 +1359,77 @@ local function removeFruit(top)
     if info and info.bb then info.bb:Destroy() end
 end
 
-local function addFruit(top)
-    if Fruits[top] or rejected[top] then return end
-    Fruits[top] = {} -- reserve the slot so it isn't added twice
+local function addFruit(top, generation)
+    generation = generation or espGeneration
+    if not espActive or generation ~= espGeneration or Fruits[top] or rejected[top] then return end
+    local reservation = {} -- unique token; a late worker must not overwrite a newer session's result
+    Fruits[top] = reservation
 
     task.spawn(function()
-        local adornee = waitForAdornee(top, 2)
-        if not running or not espActive or not adornee or not top:IsDescendantOf(workspace) then
-            Fruits[top] = nil
-            if running and espActive then rejected[top] = true end
-            return
-        end
+        local ok, err = pcall(function()
+            local function valid()
+                return running and espActive and espGeneration == generation
+                    and Fruits[top] == reservation and top.Parent ~= nil
+                    and top:IsDescendantOf(workspace)
+            end
 
-        local name = nameIdentity(top.Name)
-        if not name then
-            local waited = 0
-            while not meshReady and waited < 1.5 do task.wait(0.1) waited = waited + 0.1 end
-            name = resolveFruitName(top, adornee)
-        end
-
-        local unknown = false
-        if not name then
-            -- only things called "...Fruit" get an Unknown label; other dropped items are ignored
-            if top.Name:lower():find("fruit", 1, true) then
-                name, unknown = unknownLabel(top, adornee), true
-                if CONFIG.DUMP_UNKNOWN then pcall(dumpFruit, top) end
-            else
-                Fruits[top] = nil
-                rejected[top] = true
+            local adornee = waitForAdornee(top, 2, function()
+                return espActive and espGeneration == generation and Fruits[top] == reservation
+            end)
+            if not valid() or not adornee then
+                if Fruits[top] == reservation then Fruits[top] = nil end
+                if running and espActive and espGeneration == generation then rejected[top] = true end
                 return
             end
-        end
-        if not espActive or not top:IsDescendantOf(workspace) then
-            Fruits[top] = nil
-            return
-        end
 
-        local info = createEsp(top, adornee, canonName(name), unknown)
-        Fruits[top] = info
-        log("Fruit found:", info.name, "| tier", info.tier, "| near", info.island)
-        autoKick()
+            local name = nameIdentity(top.Name)
+            if not name then
+                local waited = 0
+                while not meshReady and waited < 1.5 and valid() do
+                    task.wait(0.1)
+                    waited = waited + 0.1
+                end
+                if not valid() then
+                    if Fruits[top] == reservation then Fruits[top] = nil end
+                    return
+                end
+                name = resolveFruitName(top, adornee)
+            end
+
+            local unknown = false
+            if not name then
+                -- only things called "...Fruit" get an Unknown label; other dropped items are ignored
+                if top.Name:lower():find("fruit", 1, true) then
+                    name, unknown = unknownLabel(top, adornee), true
+                    if CONFIG.DUMP_UNKNOWN then pcall(dumpFruit, top) end
+                else
+                    if Fruits[top] == reservation then Fruits[top] = nil end
+                    if valid() then rejected[top] = true end
+                    return
+                end
+            end
+            if not valid() then
+                if Fruits[top] == reservation then Fruits[top] = nil end
+                return
+            end
+
+            local info = createEsp(top, adornee, canonName(name), unknown)
+            if not valid() then
+                if info and info.bb then pcall(function() info.bb:Destroy() end) end
+                if Fruits[top] == reservation then Fruits[top] = nil end
+                return
+            end
+            Fruits[top] = info
+            log("Fruit found:", info.name, "| tier", info.tier, "| near", info.island)
+            autoKick()
+        end)
+        if not ok then
+            -- A failed worker must release only its own reservation; never erase a newer scan's result.
+            if Fruits[top] == reservation then Fruits[top] = nil end
+            if running and espActive and espGeneration == generation then
+                warn("[NextHub] Fruit processing failed for " .. tostring(top.Name) .. ": " .. tostring(err))
+            end
+        end
     end)
 end
 
@@ -1423,26 +1497,29 @@ end
 local function startESP()
     if espActive or not running then return end
     espActive = true
+    espGeneration = espGeneration + 1
+    local generation = espGeneration
 
     task.spawn(function()
         local kids = workspace:GetChildren()
         for i, o in ipairs(kids) do
-            if not espActive then return end
-            if looksLikeFruit(o) then addFruit(o) end
+            if not espActive or espGeneration ~= generation then return end
+            if looksLikeFruit(o) then addFruit(o, generation) end
             if i % 40 == 0 then task.wait() end -- micro-yield
         end
     end)
 
     Conns.add("esp", workspace.ChildAdded:Connect(function(o)
-        if looksLikeFruit(o) then addFruit(o) end
+        if espActive and espGeneration == generation and looksLikeFruit(o) then addFruit(o, generation) end
     end))
     Conns.add("esp", workspace.ChildRemoved:Connect(function(o)
-        if Fruits[o] or rejected[o] then removeFruit(o) end
+        if espActive and espGeneration == generation and (Fruits[o] or rejected[o]) then removeFruit(o) end
     end))
 
     -- throttled label updates: not every frame, every CONFIG.UPDATE_RATE seconds
     local acc = 0
     Conns.add("esp", RunService.Heartbeat:Connect(function(dt)
+        if not espActive or espGeneration ~= generation then return end
         acc = acc + dt
         if acc < CONFIG.UPDATE_RATE then return end
         acc = 0
@@ -1450,9 +1527,10 @@ local function startESP()
     end))
 end
 
--- Turn the ESP off: disconnect everything it uses and remove every label
+-- Turn the ESP off: invalidate its workers, disconnect everything it uses and remove every label
 local function stopESP()
     espActive = false
+    espGeneration = espGeneration + 1
     Conns.clear("esp")
     local tops = {}
     for top in pairs(Fruits) do tops[#tops + 1] = top end
@@ -1474,10 +1552,10 @@ local tweenState = {}
 
 local function stopTween()
     if tweenState.tween then pcall(function() tweenState.tween:Cancel() end) end
-    if tweenState.bv then tweenState.bv:Destroy() end
-    Conns.clear("tween") -- disconnects the noclip loop
+    if tweenState.bv then pcall(function() tweenState.bv:Destroy() end) end
+    Conns.clear("tween") -- disconnects the noclip loop and completion listeners
     tweenState = {}
-    setText(buttons.tween, "Tween to Fruit")
+    pcall(function() setText(buttons.tween, "Tween to Fruit") end)
 end
 
 -- Is this fruit one the user wants (filter + good-only setting)?
@@ -1504,9 +1582,10 @@ local function pickTarget(hrp, skip)
 end
 
 local function startTween(forced)
+    if not running then return false end
     local char = player.Character
     local hrp = getHRP()
-    if not hrp then return end
+    if not char or not hrp then return false end
     local target = forced
     if not target then
         local _, t = pickTarget(hrp)
@@ -1515,54 +1594,68 @@ local function startTween(forced)
     if not target then
         setText(buttons.tween, "No fruit found")
         task.delay(1.5, function()
-            if not tweenState.tween then setText(buttons.tween, "Tween to Fruit") end
+            if running and not tweenState.tween then setText(buttons.tween, "Tween to Fruit") end
         end)
-        return
+        return false
     end
 
     local bv = Instance.new("BodyVelocity")
     bv.Velocity = Vector3.zero
     bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
     bv.Parent = hrp
-    -- noclip: the character's parts are listed once, new parts are added by event
-    local charParts = {}
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then charParts[#charParts + 1] = p end
-    end
-    Conns.add("tween", char.DescendantAdded:Connect(function(p)
-        if p:IsA("BasePart") then charParts[#charParts + 1] = p end
-    end))
-    Conns.add("tween", RunService.Stepped:Connect(function()
-        for _, p in ipairs(charParts) do
-            if p.Parent then p.CanCollide = false end
-        end
-    end))
+    -- Store the force immediately so every later failure can clean it up.
+    tweenState = { bv = bv }
 
-    local goal = target.adornee.Position + Vector3.new(0, 3, 0)
-    local dist = (goal - hrp.Position).Magnitude
-    local tw = TweenService:Create(hrp, TweenInfo.new(dist / CONFIG.TWEEN_SPEED, Enum.EasingStyle.Linear),
-        { CFrame = CFrame.new(goal) })
-    tweenState = { tween = tw, bv = bv }
-    setText(buttons.tween, "Stop Tween")
-    tw:Play()
-
-    Conns.add("tween", tw.Completed:Connect(function(state)
-        if tweenState.tween ~= tw then return end
-        if state == Enum.PlaybackState.Completed and target.adornee.Parent then
-            pcall(function()
-                firetouchinterest(hrp, target.adornee, 0)
-                firetouchinterest(hrp, target.adornee, 1)
-            end)
+    local ok, err = pcall(function()
+        -- noclip: the character's parts are listed once, new parts are added by event
+        local charParts = {}
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then charParts[#charParts + 1] = part end
         end
+        Conns.add("tween", char.DescendantAdded:Connect(function(part)
+            if part:IsA("BasePart") then charParts[#charParts + 1] = part end
+        end))
+        Conns.add("tween", RunService.Stepped:Connect(function()
+            if not running then return end
+            for _, part in ipairs(charParts) do
+                if part.Parent then part.CanCollide = false end
+            end
+        end))
+
+        if not target.adornee or not target.adornee.Parent then error("Fruit target disappeared before tween") end
+        local goal = target.adornee.Position + Vector3.new(0, 3, 0)
+        local dist = (goal - hrp.Position).Magnitude
+        local duration = math.max(dist / CONFIG.TWEEN_SPEED, 0.05)
+        local tw = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear),
+            { CFrame = CFrame.new(goal) })
+        tweenState.tween = tw
+
+        -- Connect completion before Play; very short tweens can finish immediately.
+        Conns.add("tween", tw.Completed:Connect(function(state)
+            if tweenState.tween ~= tw then return end
+            if state == Enum.PlaybackState.Completed and target.adornee and target.adornee.Parent then
+                pcall(function()
+                    firetouchinterest(hrp, target.adornee, 0)
+                    firetouchinterest(hrp, target.adornee, 1)
+                end)
+            end
+            stopTween()
+        end))
+        Conns.add("tween", target.adornee.AncestryChanged:Connect(function()
+            if tweenState.tween == tw and not target.adornee.Parent then stopTween() end
+        end))
+
+        setText(buttons.tween, "Stop Tween")
+        tw:Play()
+    end)
+
+    if not ok then
+        warn("[NextHub] Tween setup failed: " .. tostring(err))
         stopTween()
-    end))
-
-    -- stop if the fruit disappears on the way (event: its parent changes)
-    Conns.add("tween", target.adornee.AncestryChanged:Connect(function()
-        if tweenState.tween == tw and not target.adornee.Parent then stopTween() end
-    end))
+        return false
+    end
+    return true
 end
-
 -- ---------- World Warp (Portal, key C) ----------
 local function pressKey(key)
     VIM:SendKeyEvent(true, key, false, game)
@@ -1570,33 +1663,42 @@ local function pressKey(key)
     VIM:SendKeyEvent(false, key, false, game)
 end
 
-local function waitFor(cond, timeout, step)
+local autoOn = CONFIG.AUTO_COLLECT == true
+local autoToken = 0
+local autoToggleApi
+
+local function waitFor(cond, timeout, step, shouldContinue)
     local t = 0
     step = step or 0.1
-    while t < timeout and running do
+    while t < timeout and running and (not shouldContinue or shouldContinue()) do
         local r = cond()
         if r then return r end
         task.wait(step)
         t = t + step
     end
+    if not running or (shouldContinue and not shouldContinue()) then return nil end
     return cond()
 end
 
-local function equipPortal()
+local function equipPortal(shouldContinue)
+    if not running or (shouldContinue and not shouldContinue()) then return false end
     local char = player.Character
     if not char then return false end
     for _, t in ipairs(char:GetChildren()) do
         if t:IsA("Tool") and t.Name:find("Portal") then return true end
     end
     local hum = char:FindFirstChildOfClass("Humanoid")
-    for _, t in ipairs(player.Backpack:GetChildren()) do
-        if t:IsA("Tool") and t.Name:find("Portal") and hum then
+    local backpack = player:FindFirstChildOfClass("Backpack") or player:FindFirstChild("Backpack")
+    if not backpack or not hum then return false end
+    for _, t in ipairs(backpack:GetChildren()) do
+        if t:IsA("Tool") and t.Name:find("Portal") then
+            if shouldContinue and not shouldContinue() then return false end
             hum:EquipTool(t)
-            waitFor(function()
+            local equipped = waitFor(function()
                 local held = char:FindFirstChildWhichIsA("Tool")
                 return held ~= nil and held.Name:find("Portal") ~= nil
-            end, 1.5, 0.05)
-            return true
+            end, 1.5, 0.05, shouldContinue)
+            return equipped == true
         end
     end
     return false
@@ -1621,9 +1723,11 @@ end
 
 -- Finds the island's button in the World Warp menu. The PlayerGui is scanned once; after that
 -- the wait listens for new buttons (DescendantAdded) instead of rescanning.
-local function waitForWarpButton(island, timeout, quiet)
+local function waitForWarpButton(island, timeout, quiet, shouldContinue)
     local want = norm(CONFIG.WARP_ALIASES[island] or island)
-    local gui = player:WaitForChild("PlayerGui")
+    if not running or (shouldContinue and not shouldContinue()) then return nil end
+    local gui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", timeout)
+    if not gui then return nil end
     local candidates = {}
     local function consider(d)
         if d:IsA("TextButton") or d:IsA("ImageButton") then candidates[#candidates + 1] = d end
@@ -1633,25 +1737,31 @@ local function waitForWarpButton(island, timeout, quiet)
 
     local found
     local t = 0
-    while not found and running do
-        for _, d in ipairs(candidates) do
-            if d.Parent and guiVisible(d) then
-                local label, name = norm(buttonLabel(d)), norm(d.Name)
-                if label == want or name == want
-                    or (#want > 3 and (label:find(want, 1, true) or name:find(want, 1, true)
-                    or (#label > 3 and want:find(label, 1, true)))) then
-                    found = d
-                    break
+    local scanOk, scanErr = pcall(function()
+        while not found and running and (not shouldContinue or shouldContinue()) do
+            for _, d in ipairs(candidates) do
+                if d.Parent and guiVisible(d) then
+                    local buttonText, name = norm(buttonLabel(d)), norm(d.Name)
+                    if buttonText == want or name == want
+                        or (#want > 3 and (buttonText:find(want, 1, true) or name:find(want, 1, true)
+                        or (#buttonText > 3 and want:find(buttonText, 1, true)))) then
+                        found = d
+                        break
+                    end
                 end
             end
+            if found or t >= timeout then break end
+            task.wait(0.1)
+            t = t + 0.1
         end
-        if found or t >= timeout then break end
-        task.wait(0.1)
-        t = t + 0.1
+    end)
+    pcall(function() conn:Disconnect() end)
+    if not scanOk then
+        if running and CONFIG.DEBUG then warn("[NextHub] World Warp button scan failed: " .. tostring(scanErr)) end
+        return nil
     end
-    conn:Disconnect()
 
-    if not found and CONFIG.DEBUG and not quiet then
+    if not found and running and (not shouldContinue or shouldContinue()) and CONFIG.DEBUG and not quiet then
         warn("[NextHub] World Warp button not found for: " .. island .. ". Visible buttons:")
         for _, d in ipairs(candidates) do
             if d.Parent and guiVisible(d) then print(buttonLabel(d) .. " [" .. d.Name .. "]") end
@@ -1676,34 +1786,48 @@ local lastWarp = 0
 
 -- Returns true when the warp actually moved us. Waits for the menu and for the move
 -- instead of using fixed delays, and tries again if the first attempt fails.
-local function warpToIsland(island)
-    if not getHRP() then return false end
-    if not equipPortal() then
-        warn("[NextHub] Portal fruit not found in your backpack, skipping the warp")
+local function warpToIsland(island, shouldContinue)
+    local function active()
+        return running and (not shouldContinue or shouldContinue())
+    end
+    if not active() or not getHRP() then return false end
+    if not equipPortal(active) then
+        if active() then warn("[NextHub] Portal fruit could not be equipped; skipping the warp") end
         return false
     end
+
     local cooldownLeft = lastWarp + CONFIG.WARP_COOLDOWN - tick()
-    if cooldownLeft > 0 then task.wait(math.min(cooldownLeft, CONFIG.WARP_COOLDOWN)) end
+    while cooldownLeft > 0 and active() do
+        task.wait(math.min(0.1, cooldownLeft))
+        cooldownLeft = lastWarp + CONFIG.WARP_COOLDOWN - tick()
+    end
+    if not active() then return false end
 
     for attempt = 1, CONFIG.WARP_TRIES do
+        if not active() then return false end
         local hrp = getHRP()
-        if not hrp or not running then return false end
+        if not hrp then return false end
         local startPos = hrp.Position
         pressKey(CONFIG.WARP_KEY)                       -- open World Warp
-        local b = waitForWarpButton(island, 2.5, attempt < CONFIG.WARP_TRIES)
+        local b = waitForWarpButton(island, 2.5, attempt < CONFIG.WARP_TRIES, active)
+        if not active() then
+            -- If cancellation happens while the menu is open, try to close it cleanly.
+            pcall(pressKey, CONFIG.WARP_KEY)
+            return false
+        end
         if b then
             clickGui(b)
             lastWarp = tick()
             local moved = waitFor(function()
                 local h = getHRP()
                 return h and (h.Position - startPos).Magnitude > 150
-            end, 6, 0.1)
-            if moved then
+            end, 6, 0.1, active)
+            if moved and active() then
                 task.wait(0.15)
-                return true
+                return active()
             end
         else
-            pressKey(CONFIG.WARP_KEY)                   -- close the menu and try again
+            if active() then pressKey(CONFIG.WARP_KEY) end -- close the menu and try again
             task.wait(0.3)
         end
     end
@@ -1711,37 +1835,64 @@ local function warpToIsland(island)
 end
 
 -- ---------- Auto Collect ----------
-local autoOn = CONFIG.AUTO_COLLECT == true   -- restored from the saved settings
 local autoRunning = false
 local attempted = {}
 
--- Called whenever a fruit is added; does nothing unless Auto Collect is on
+-- Called whenever a fruit is added; the token cancels stale workers after quick off/on taps.
 autoKick = function()
     if not autoOn or autoRunning or not running then return end
     autoRunning = true
+    local workerToken = autoToken
     task.spawn(function()
-        while autoOn and running do
-            local hrp = getHRP()
-            if not hrp then task.wait(0.5) continue end
-
-            local key, info, dist = pickTarget(hrp, attempted)
-            if not info then break end
-            attempted[key] = true
-
-            if dist > CONFIG.WARP_MIN_DISTANCE and info.island and info.island ~= "Unknown" then
-                setText(buttons.auto, "Auto: warping...")
-                pcall(warpToIsland, info.island)
+        local ok, err = pcall(function()
+            local function active()
+                return autoOn and running and autoToken == workerToken
             end
-            if not autoOn then break end
-            if info.adornee and info.adornee.Parent then
-                setText(buttons.auto, "Auto: flying...")
-                startTween(info)
-                while tweenState.tween and autoOn and running do task.wait(0.1) end
+            while active() do
+                local hrp = getHRP()
+                if not hrp then task.wait(0.5) continue end
+                if not active() then break end
+
+                local key, info, dist = pickTarget(hrp, attempted)
+                if not info then break end
+                attempted[key] = true
+
+                if dist > CONFIG.WARP_MIN_DISTANCE and info.island and info.island ~= "Unknown" then
+                    setText(buttons.auto, "Auto: warping...")
+                    warpToIsland(info.island, active)
+                end
+                if not active() then break end
+                if info.adornee and info.adornee.Parent then
+                    setText(buttons.auto, "Auto: flying...")
+                    startTween(info)
+                    while tweenState.tween and active() do task.wait(0.1) end
+                end
+                if active() then task.wait(0.1) end
             end
-            task.wait(0.1)
-        end
+        end)
+
+        -- Always release the worker lock, even if a fruit, character, or executor call errors.
         autoRunning = false
-        if autoOn then setText(buttons.auto, "Auto Collect: ON") end
+        if not ok then
+            warn("[NextHub] Auto Collect worker stopped after an error: " .. tostring(err))
+            if autoOn and running and autoToken == workerToken then
+                autoOn = false
+                CONFIG.AUTO_COLLECT = false
+                autoToken = autoToken + 1
+                if autoToggleApi then pcall(function() autoToggleApi.Set(false, true) end) end
+                setText(buttons.auto, "Paused after an error · toggle to retry")
+                Settings.save()
+            end
+            return
+        end
+
+        if autoOn and running then
+            if autoToken ~= workerToken then
+                task.defer(autoKick)
+            else
+                setText(buttons.auto, "Auto Collect: ON")
+            end
+        end
     end)
 end
 
@@ -2318,11 +2469,13 @@ end
 
 -- Look at the server we are in right now and decide: stop here, or hop on
 function Joiner.evaluate()
+    if not running then return end
     local mode = CONFIG.JOIN_MODE
     if mode == "age" then
         local age = workspace.DistributedGameTime
         if age < 5 then
             task.wait(1.5) -- the time can read 0 for a moment right after joining
+            if not running or CONFIG.JOIN_MODE ~= mode then return end
             age = workspace.DistributedGameTime
         end
         if age >= CONFIG.JOIN_MIN_HOURS * 3600 then
@@ -2365,10 +2518,12 @@ end
 
 -- We arrived in a server we clicked Join for: look at it, report, and stop. No more hopping.
 function Joiner.arrived(mode)
+    if not running then return end
     if mode == "age" then
         local age = workspace.DistributedGameTime
         if age < 5 then
             task.wait(1.5) -- the time can read 0 for a moment right after joining
+            if not running then return end
             age = workspace.DistributedGameTime
         end
         local text = "Joined a server running " .. formatAge(age)
@@ -2387,6 +2542,7 @@ function Joiner.arrived(mode)
             if info then break end
             task.wait(0.4)
         until tick() > deadline or not running
+        if not running then return end
         if info then
             local text = "Fruit server: " .. info.name .. " | " .. info.island
             finish(text)
@@ -2399,6 +2555,7 @@ function Joiner.arrived(mode)
 end
 
 function Joiner.start(mode)
+    if not running then return end
     if not CONFIG.SAVE_SETTINGS then
         setStatus("Turn on 'Keep settings between servers' first (Settings > Saving)")
         return
@@ -2426,19 +2583,22 @@ end
 
 -- one random hop, no checking (uses the Target Sea chosen in the hub)
 function Joiner.joinRandom()
-    if hopping then return end
+    if hopping or not running then return end
     task.spawn(function()
+        if not running then return end
         hopping = true
         local placeId = targetPlaceId()
+        if not running then hopping = false return end
         Settings.flush()
         queueReload()
 
         -- another Sea: travel there with the game's own remote
         if CONFIG.JOIN_USE_BROWSER and CONFIG.JOIN_SEA ~= 0 and placeId ~= game.PlaceId then
             local ok, err = travelToSea(CONFIG.JOIN_SEA)
+            if not running then hopping = false return end
             if ok then
                 setStatus(("Traveling to Sea %d..."):format(CONFIG.JOIN_SEA))
-                task.delay(15, function() hopping = false end)
+                task.delay(15, function() if running then hopping = false end end)
                 return
             end
         end
@@ -2447,13 +2607,15 @@ function Joiner.joinRandom()
         if CONFIG.JOIN_JOBID_BLOCKED[pidKey(placeId)] and not canUseBrowser(placeId) then
             setStatus("Joining " .. (seaName(placeId) or "a server") .. " (Roblox picks the server)...")
             local ok, err = teleportRandom(placeId)
+            if not running then hopping = false return end
             if not ok then setStatus("Teleport error (" .. tostring(err) .. ")") end
-            task.delay(15, function() hopping = false end)
+            task.delay(15, function() if running then hopping = false end end)
             return
         end
 
         setStatus("Looking for a server...")
         local jobId = pickServer(placeId)
+        if not running then hopping = false return end
         if not jobId then
             hopping = false
             setStatus("No servers found")
@@ -2471,7 +2633,7 @@ function Joiner.joinRandom()
             return
         end
         task.delay(15, function()
-            if my == hopToken then hopping = false end
+            if running and my == hopToken then hopping = false end
         end)
     end)
 end
@@ -2518,6 +2680,7 @@ end
 -- A join was refused (or its remote call failed). Back off and try another server; on a
 -- "teleport token" error, switch to letting Roblox pick the server straight away.
 onTeleportRefused = function(result, reason)
+    if not running then return end
     hopping = false
     hopToken = hopToken + 1 -- cancels the 15s timer of the attempt that just failed
     local tried = lastTried
@@ -2573,6 +2736,7 @@ end
 
 -- Called once at startup: listen for refused teleports
 function Joiner.attach()
+    if not running then return end
     -- anti-loop memory: what the previous server carried over (queue_on_teleport), plus the server we are in now
     local carried = env.NEXTHUB_VISITED
     if type(carried) == "table" then
@@ -2607,6 +2771,7 @@ function Joiner.learnSea()
             if sea or not running then break end
             task.wait(0.5)
         end
+        if not running then return end
         if sea and CONFIG.SEA_LEARNED[tostring(sea)] ~= game.PlaceId then
             CONFIG.SEA_LEARNED[tostring(sea)] = game.PlaceId
             log("Learned PlaceId", game.PlaceId, "for Sea", sea)
@@ -2627,6 +2792,7 @@ function Joiner.resume()
             CONFIG.JOIN_PENDING = ""
             Settings.flush()
             ReplicatedStorage:WaitForChild("__ServerBrowser", 10) -- the game's remotes can load late
+            if not running then return end
             setStatus("Joining the saved server " .. id:sub(1, 8) .. "...")
             lastTried = { jobId = id, placeId = game.PlaceId, fromApi = false, kind = "job" }
             local ok, err = joinServer(id, game.PlaceId)
@@ -2739,9 +2905,19 @@ local BASE_W, BASE_H = 760, 440
 --------------------------------------------------------------------------------
 -- Small helpers
 --------------------------------------------------------------------------------
+local warnedGuiProperties = {}
 local function new(class, props, parent)
     local inst = Instance.new(class)
-    for k, v in pairs(props or {}) do inst[k] = v end
+    for k, v in pairs(props or {}) do
+        local ok, err = pcall(function() inst[k] = v end)
+        if not ok then
+            local key = tostring(class) .. "." .. tostring(k)
+            if not warnedGuiProperties[key] then
+                warnedGuiProperties[key] = true
+                warn("[Next Hub UI] Unsupported UI property " .. key .. ": " .. tostring(err))
+            end
+        end
+    end
     if parent then inst.Parent = parent end
     return inst
 end
@@ -2765,10 +2941,15 @@ local function label(parent, props)
 end
 
 local function tween(inst, props, time, style)
-    local t = TweenService:Create(inst,
-        TweenInfo.new(time or 0.18, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
-    t:Play()
-    return t
+    if not inst or not inst.Parent then return nil end
+    local ok, result = pcall(function()
+        local t = TweenService:Create(inst,
+            TweenInfo.new(time or 0.18, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
+        t:Play()
+        return t
+    end)
+    if not ok then warn("[Next Hub UI] Tween failed: " .. tostring(result)) return nil end
+    return result
 end
 
 local function safe(fn, ...)
@@ -2906,10 +3087,64 @@ function Hub:_bind(signal, fn)
     return c
 end
 
--- hover colour for any gui object
-function Hub:_hover(inst, prop, normal, over)
-    self:_bind(inst.MouseEnter, function() tween(inst, { [prop] = over }, 0.14) end)
-    self:_bind(inst.MouseLeave, function() tween(inst, { [prop] = normal }, 0.14) end)
+function Hub:_unbind(conn)
+    if not conn then return end
+    pcall(function() conn:Disconnect() end)
+    for i = #self.Conns, 1, -1 do
+        if self.Conns[i] == conn then table.remove(self.Conns, i) break end
+    end
+    if self.CameraViewportConn == conn then self.CameraViewportConn = nil end
+end
+
+-- Input-end connections are short-lived; remove them from the hub registry as soon as
+-- the matching pointer ends so repeated drags/touches do not grow the registry forever.
+function Hub:_bindInputEnd(input, fn)
+    if not self._alive or not input or type(fn) ~= "function" then return nil end
+    local conn
+    conn = input.Changed:Connect(function()
+        if input.UserInputState ~= Enum.UserInputState.End
+            and input.UserInputState ~= Enum.UserInputState.Cancel then return end
+        if conn then self:_unbind(conn) end
+        if not self._alive then return end
+        local ok, err = pcall(fn)
+        if not ok then warn("[Next Hub] input-end callback: " .. tostring(err)) end
+    end)
+    self.Conns[#self.Conns + 1] = conn
+    return conn
+end
+
+function Hub:_newBindingBucket()
+    local bucket = {}
+    self.ConnectionBuckets[#self.ConnectionBuckets + 1] = bucket
+    return bucket
+end
+
+function Hub:_clearBindingBucket(bucket)
+    if not bucket then return end
+    for i = #bucket, 1, -1 do
+        local conn = bucket[i]
+        bucket[i] = nil
+        pcall(function() conn:Disconnect() end)
+    end
+end
+
+function Hub:_bindBucket(bucket, signal, fn)
+    if not self._alive or not bucket or not signal or type(fn) ~= "function" then return nil end
+    local conn = signal:Connect(function(...)
+        if not self._alive then return end
+        local ok, err = pcall(fn, ...)
+        if not ok then warn("[Next Hub] guarded dynamic callback: " .. tostring(err)) end
+    end)
+    bucket[#bucket + 1] = conn
+    return conn
+end
+
+-- hover colour for any gui object; dynamic controls may own their hover connections.
+function Hub:_hover(inst, prop, normal, over, bucket)
+    local bind = bucket and function(signal, fn) return self:_bindBucket(bucket, signal, fn) end
+        or function(signal, fn) return self:_bind(signal, fn) end
+    bind(inst.MouseEnter, function() tween(inst, { [prop] = over }, 0.14) end)
+    bind(inst.MouseLeave, function() tween(inst, { [prop] = normal }, 0.14) end)
 end
 
 --------------------------------------------------------------------------------
@@ -2931,6 +3166,7 @@ function Hub.new(opts)
     self._homeBuildToken = 0
     self.Callbacks = setmetatable(opts.Callbacks or {}, { __index = function() return noop end })
     self.Conns, self.Tabs, self.TabByName = {}, {}, {}
+    self.ConnectionBuckets = {}
     self.TransparencyCache = setmetatable({}, { __mode = "k" })
     self.Registry = {}     -- rows the search box can filter
     self.RealToggles = {}  -- toggles that are real features (listed under "Active Functions")
@@ -2961,25 +3197,45 @@ function Hub.new(opts)
     self.BaseScale = fitScale()
     self.Scale = new("UIScale", { Scale = self.BaseScale * 0.94 }, root)
 
+    local function clampFloatingControls(vp)
+        -- UIScale changes AbsoluteSize too; use the unscaled design dimensions here
+        -- so the scale is applied exactly once when clamping the window.
+        local scale = self.BaseScale or fitScale()
+        local halfW = (BASE_W * scale) / 2
+        local halfH = (BASE_H * scale) / 2
+        local x = math.clamp(self.Root.Position.X.Offset + (self.Root.Position.X.Scale * vp.X),
+            halfW + 4, math.max(halfW + 4, vp.X - halfW - 4))
+        local y = math.clamp(self.Root.Position.Y.Offset + (self.Root.Position.Y.Scale * vp.Y),
+            halfH + 4, math.max(halfH + 4, vp.Y - halfH - 4))
+        self.Root.Position = UDim2.fromOffset(x, y)
+
+        -- The minimized pill is outside the scaled window, so clamp it separately.
+        if self.Fab and self.Fab.Parent then
+            local fw, fh = self.Fab.AbsoluteSize.X, self.Fab.AbsoluteSize.Y
+            local fx = math.clamp(self.Fab.Position.X.Offset + self.Fab.Position.X.Scale * vp.X,
+                4, math.max(4, vp.X - fw - 4))
+            local fy = math.clamp(self.Fab.Position.Y.Offset + self.Fab.Position.Y.Scale * vp.Y,
+                4, math.max(4, vp.Y - fh - 4))
+            self.Fab.Position = UDim2.fromOffset(fx, fy)
+        end
+    end
+
     local function bindViewportCamera(cam)
+        if self.CameraViewportConn then self:_unbind(self.CameraViewportConn) end
         if not cam then return end
-        self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), function()
+        self.CameraViewportConn = self:_bind(cam:GetPropertyChangedSignal("ViewportSize"), function()
             self.BaseScale = fitScale()
-            if self.Visible and self.Scale then self.Scale.Scale = self.BaseScale end
-            -- Keep the window inside the newly-sized viewport after rotation/resizing.
-            local vp = cam.ViewportSize
-            local halfW = (self.Root.AbsoluteSize.X * self.BaseScale) / 2
-            local halfH = (self.Root.AbsoluteSize.Y * self.BaseScale) / 2
-            local x = math.clamp(self.Root.AbsolutePosition.X + self.Root.AbsoluteSize.X / 2, halfW + 4, math.max(halfW + 4, vp.X - halfW - 4))
-            local y = math.clamp(self.Root.AbsolutePosition.Y + self.Root.AbsoluteSize.Y / 2, halfH + 4, math.max(halfH + 4, vp.Y - halfH - 4))
-            self.Root.Position = UDim2.fromOffset(x, y)
+            if self.Scale then self.Scale.Scale = self.Visible and self.BaseScale or self.BaseScale * 0.94 end
+            clampFloatingControls(cam.ViewportSize)
         end)
     end
     bindViewportCamera(workspace.CurrentCamera)
     self:_bind(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
-        bindViewportCamera(workspace.CurrentCamera)
+        local cam = workspace.CurrentCamera
+        bindViewportCamera(cam)
         self.BaseScale = fitScale()
-        if self.Visible and self.Scale then self.Scale.Scale = self.BaseScale end
+        if self.Scale then self.Scale.Scale = self.Visible and self.BaseScale or self.BaseScale * 0.94 end
+        if cam then clampFloatingControls(cam.ViewportSize) end
     end)
 
     -- header: title + subtitle (left), tab pills (centre), utility icons (right)
@@ -3055,9 +3311,7 @@ function Hub.new(opts)
     self:_bind(header.InputBegan, function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging, dragStart, startPos = true, input.Position, root.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
+            self:_bindInputEnd(input, function() dragging = false end)
         end
     end)
     self:_bind(UIS.InputChanged, function(input)
@@ -3117,11 +3371,9 @@ function Hub:_buildFab()
     self:_bind(fab.InputBegan, function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging, moved, dragStart, startPos = true, false, input.Position, fab.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                    if not moved then self:SetVisible(not self.Visible) end
-                end
+            self:_bindInputEnd(input, function()
+                dragging = false
+                if not moved then self:SetVisible(not self.Visible) end
             end)
         end
     end)
@@ -3153,7 +3405,7 @@ function Hub:SetVisible(on)
     else
         tween(self.Scale, { Scale = self.BaseScale * 0.94 }, 0.2)
         task.delay(0.2, function()
-            if not self.Visible and self.Root then self.Root.Visible = false end
+            if self._alive and not self.Visible and self.Root then self.Root.Visible = false end
         end)
     end
 end
@@ -3166,8 +3418,12 @@ function Hub:Destroy()
         pcall(function() self.ActiveUI.MoreConn:Disconnect() end)
         self.ActiveUI.MoreConn = nil
     end
+    self.ActiveDrag, self.ActiveDragEnd = nil, nil
+    for _, bucket in ipairs(self.ConnectionBuckets or {}) do self:_clearBindingBucket(bucket) end
+    self.ConnectionBuckets = {}
     for _, c in ipairs(self.Conns) do pcall(function() c:Disconnect() end) end
     self.Conns = {}
+    self.CameraViewportConn = nil
     self.TransparencyCache = nil
     if self.Gui then self.Gui:Destroy() end
     self.Gui, self.Root = nil, nil
@@ -3376,7 +3632,7 @@ function Hub:SelectTab(name)
     -- Smoothly centre the selected tab, including when the strip is scrolled on mobile.
     task.defer(function()
         local pill, strip = tab.Pill, self.TabStrip
-        if pill and strip and pill.Parent and self.Scale then
+        if self._alive and self.Root and pill and strip and pill.Parent and self.Scale then
             local rel = (pill.AbsolutePosition.X - strip.AbsolutePosition.X) / self.Scale.Scale + strip.CanvasPosition.X
             local target = math.max(0, rel - (strip.AbsoluteSize.X / self.Scale.Scale - pill.AbsoluteSize.X / self.Scale.Scale) / 2)
             tween(strip, { CanvasPosition = Vector2.new(target, 0) }, 0.2, Enum.EasingStyle.Quint)
@@ -3388,7 +3644,7 @@ function Hub:SelectTab(name)
         pageTransparencies(self, prev.Group, false)
     end
     task.delay(prev and 0.17 or 0, function()
-        if my ~= self.SwitchToken or not self.Root then return end
+        if not self._alive or my ~= self.SwitchToken or not self.Root then return end
         for _, t in ipairs(self.Tabs) do
             if t ~= tab then
                 t.Group.Visible = false
@@ -3663,6 +3919,7 @@ function Section:Dropdown(o)
     reg[#reg + 1] = { tab = self.Tab, frame = holder, key = o.Label:lower() }
 
     local api = { Row = holder, Label = o.Label }
+    local optionConnections = self.Hub:_newBindingBucket()
     local open = false
     local function setOpen(v)
         open = v
@@ -3675,6 +3932,7 @@ function Section:Dropdown(o)
         if not silent then safe(o.Callback, v) end
     end
     local function rebuild()
+        self.Hub:_clearBindingBucket(optionConnections)
         for _, c in ipairs(list:GetChildren()) do
             if c:IsA("TextButton") then c:Destroy() end
         end
@@ -3683,8 +3941,8 @@ function Section:Dropdown(o)
                 Text = tostring(opt), Font = FONT.Medium, TextSize = 12, TextColor3 = (opt == current) and THEME.Text or THEME.Muted,
                 AutoButtonColor = false, LayoutOrder = i }, list)
             corner(b, 8)
-            self.Hub:_hover(b, "BackgroundColor3", THEME.Input, THEME.AccentSoft)
-            self.Hub:_bind(b.MouseButton1Click, function()
+            self.Hub:_hover(b, "BackgroundColor3", THEME.Input, THEME.AccentSoft, optionConnections)
+            self.Hub:_bindBucket(optionConnections, b.MouseButton1Click, function()
                 choose(opt)
                 setOpen(false)
                 rebuild()
@@ -3782,11 +4040,11 @@ function Hub:_makePinnable(row, spec)
             self:_togglePin(spec)
         elseif input.UserInputType == Enum.UserInputType.Touch then
             local start, held = input.Position, true
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then held = false end
-            end)
+            self:_bindInputEnd(input, function() held = false end)
             task.delay(0.6, function()
-                if held and (input.Position - start).Magnitude < 8 then self:_togglePin(spec) end
+                if self._alive and row.Parent and held and (input.Position - start).Magnitude < 8 then
+                    self:_togglePin(spec)
+                end
             end)
         end
     end)
@@ -3806,6 +4064,8 @@ end
 
 function Hub:_refreshPins()
     if not self.PinList then return end
+    self.PinRowConnections = self.PinRowConnections or self:_newBindingBucket()
+    self:_clearBindingBucket(self.PinRowConnections)
     for _, c in ipairs(self.PinList:GetChildren()) do
         if c:IsA("GuiObject") then c:Destroy() end
     end
@@ -3820,7 +4080,7 @@ function Hub:_refreshPins()
         if spec.Kind == "toggle" then
             local sw, setVisual = makeSwitch(r, spec.Get(), 32, 18)
             sw.AnchorPoint, sw.Position = Vector2.new(1, 0.5), UDim2.new(1, -6, 0.5, 0)
-            self:_bind(sw.MouseButton1Click, function()
+            self:_bindBucket(self.PinRowConnections, sw.MouseButton1Click, function()
                 spec.Set(not spec.Get())
                 setVisual(spec.Get(), true)
             end)
@@ -3828,7 +4088,7 @@ function Hub:_refreshPins()
             local go = new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(24, 18),
                 BackgroundTransparency = 1, Text = ICONS.Chevron, TextSize = 18, Font = FONT.Bold, TextColor3 = THEME.AccentBorder,
                 AutoButtonColor = false }, r)
-            self:_bind(go.MouseButton1Click, function() safe(spec.Run) end)
+            self:_bindBucket(self.PinRowConnections, go.MouseButton1Click, function() safe(spec.Run) end)
         end
     end
 end
@@ -3838,7 +4098,7 @@ function Hub:_activeChanged()
     self._activePending = true
     task.defer(function()
         self._activePending = false
-        self:_refreshActive()
+        if self._alive and self.Root then self:_refreshActive() end
     end)
 end
 
@@ -3856,9 +4116,9 @@ local function buildHexPattern(parent, w, h, e)
     end
     task.spawn(function()
         local row, cy = 0, 0
-        while cy < h + e do
+        while cy < h + e and parent and parent.Parent do
             local cx = -hw + ((row % 2 == 1) and hw / 2 or 0)
-            while cx < w + hw do
+            while cx < w + hw and parent and parent.Parent do
                 edge(cx - hw / 2, cy - e / 2, cx, cy - e)
                 edge(cx, cy - e, cx + hw / 2, cy - e / 2)
                 edge(cx - hw / 2, cy - e / 2, cx - hw / 2, cy + e / 2)
@@ -4378,6 +4638,29 @@ function Hub:_buildDashboard()
         if not ok then
             warn("[Next Hub] Home dashboard build failed: " .. tostring(err))
             self._homeBuildStarted = false
+            local homeTab = self.TabByName["Home"]
+            if self._alive and homeTab and homeTab.Page and homeTab.Page.Parent then
+                pcall(function()
+                    local diagnostic = new("Frame", {
+                        Name = "HomeBuildError", Size = UDim2.new(1, -16, 0, 92),
+                        Position = UDim2.fromOffset(8, 8), BackgroundColor3 = THEME.Row,
+                        BorderSizePixel = 0,
+                    }, homeTab.Page)
+                    corner(diagnostic, 12)
+                    stroke(diagnostic, THEME.Red, 1, 0.35)
+                    label(diagnostic, {
+                        Text = "HOME DASHBOARD FAILED TO LOAD",
+                        Font = FONT.Bold, TextSize = 13, TextColor3 = THEME.Red,
+                        Position = UDim2.fromOffset(14, 12), Size = UDim2.new(1, -28, 0, 22),
+                    })
+                    label(diagnostic, {
+                        Text = tostring(err):sub(1, 240),
+                        Font = FONT.Regular, TextSize = 11, TextColor3 = THEME.Muted,
+                        TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+                        Position = UDim2.fromOffset(14, 38), Size = UDim2.new(1, -28, 0, 44),
+                    })
+                end)
+            end
             return
         end
         self._homeBuildComplete = true
@@ -4545,13 +4828,14 @@ local function buildHub()
                 autoStatus.SetText(tostring(text))
             end,
         }
-        autoSection:Toggle({
+        autoToggleApi = autoSection:Toggle({
             Label = "Auto Collect",
             Desc = "Use the original Portal world-warp and tween collection flow",
             Default = autoOn,
             Callback = function(on)
                 autoOn = on
                 CONFIG.AUTO_COLLECT = on
+                autoToken = autoToken + 1
                 if on then
                     attempted = {}
                     startESP()
@@ -5016,10 +5300,14 @@ queueReload()
 -- 2. everything else starts on its own thread after the first frames have rendered
 task.spawn(function()
     task.wait()
+    if not running then return end
     startIslands()                       -- cache the islands, then follow them with events
+    if not running then return end
     if CONFIG.ESP_ENABLED then startESP() end   -- scan existing fruits once, then follow ChildAdded/Removed
+    if not running then return end
     Joiner.attach()
+    if not running then return end
     Joiner.learnSea()
     Joiner.resume()                      -- if a hop was in progress, check this server and carry on
-    log("Ready. Fruits are detected as they appear.")
+    if running then log("Ready. Fruits are detected as they appear.") end
 end)

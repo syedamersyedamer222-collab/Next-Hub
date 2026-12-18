@@ -95,10 +95,10 @@ local CONFIG = {
 
     -- Label look
     COLORS = {
-        Mythical = Color3.fromRGB(255, 85, 85),
-        Legendary = Color3.fromRGB(255, 160, 40),
+        Mythical = Color3.fromRGB(255, 255, 255),
+        Legendary = Color3.fromRGB(225, 228, 235),
         Other = Color3.fromRGB(255, 255, 255),
-        Unknown = Color3.fromRGB(255, 220, 60),
+        Unknown = Color3.fromRGB(163, 166, 175),
         Info = Color3.fromRGB(200, 200, 210),   -- island | distance line
     },
     TEXT = {
@@ -126,18 +126,18 @@ local CONFIG = {
         TRANSPARENCY = 0.06,     -- window see-through amount (0 = solid black, 1 = invisible)
         ROW_TRANSPARENCY = 0.15, -- same for the rows and cards inside it
         THEME = {
-            WINDOW = Color3.fromRGB(9, 11, 17),
-            ROW = Color3.fromRGB(19, 22, 30),
-            ICON = Color3.fromRGB(28, 32, 43),
-            ACTIVE = Color3.fromRGB(27, 31, 42),
-            BORDER = Color3.fromRGB(33, 37, 49),
-            TEXT = Color3.fromRGB(240, 242, 248),
-            MUTED = Color3.fromRGB(118, 125, 142),
-            ACCENT = Color3.fromRGB(33, 150, 243),
-            OFF = Color3.fromRGB(62, 66, 78),
-            ROW_HOVER = Color3.fromRGB(26, 30, 40),
-            ICON_HOVER = Color3.fromRGB(40, 45, 60),
-            ACCENT_HOVER = Color3.fromRGB(70, 175, 255),
+            WINDOW = Color3.fromRGB(16, 16, 20),
+            ROW = Color3.fromRGB(28, 28, 34),
+            ICON = Color3.fromRGB(38, 38, 46),
+            ACTIVE = Color3.fromRGB(44, 44, 52),
+            BORDER = Color3.fromRGB(62, 62, 72),
+            TEXT = Color3.fromRGB(246, 247, 249),
+            MUTED = Color3.fromRGB(163, 166, 175),
+            ACCENT = Color3.fromRGB(232, 235, 241),
+            OFF = Color3.fromRGB(74, 76, 86),
+            ROW_HOVER = Color3.fromRGB(42, 42, 49),
+            ICON_HOVER = Color3.fromRGB(55, 55, 64),
+            ACCENT_HOVER = Color3.fromRGB(255, 255, 255),
         },
     },
 
@@ -2878,14 +2878,14 @@ local THEME = {
     Accent = Color3.fromRGB(184, 188, 198),
     AccentSoft = Color3.fromRGB(74, 76, 86),
     AccentBorder = Color3.fromRGB(190, 193, 201),
-    Lavender = Color3.fromRGB(226, 228, 233), -- neutral monochrome highlight
+    Lavender = Color3.fromRGB(246, 247, 249), -- crisp white monochrome highlight
     Text = Color3.fromRGB(246, 247, 249),
     Muted = Color3.fromRGB(163, 166, 175),
     LabelOff = Color3.fromRGB(190, 193, 201),
     Dim = Color3.fromRGB(126, 130, 140),
-    Green = Color3.fromRGB(52, 211, 153),
+    Green = Color3.fromRGB(225, 228, 235),
     Amber = Color3.fromRGB(204, 207, 214),
-    Red = Color3.fromRGB(248, 113, 113),
+    Red = Color3.fromRGB(190, 193, 201),
     ToggleOff = Color3.fromRGB(48, 49, 57),
     KnobOff = Color3.fromRGB(150, 154, 163),
 }

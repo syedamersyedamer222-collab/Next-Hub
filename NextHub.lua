@@ -80,9 +80,7 @@ local CONFIG = {
     ESP_ENABLED = true,          -- show the fruit labels
     SHOW_PICTURE = true,         -- fruit picture on the label
     SHOW_ISLAND = true,          -- island name on the label
-    SHOW_DISTANCE = true,        -- distance on the fruit label
-    ISLAND_ESP_ENABLED = false,  -- independent world markers for island names and distance
-    ISLAND_ESP_MAX_DISTANCE = 12000, -- studs; island markers beyond this range are hidden
+    SHOW_DISTANCE = true,        -- distance on the label
     SHOW_PANEL = true,           -- the hub window
 
     -- Rarity filter: which categories are shown (and, if AUTO_RESPECT_FILTER, auto-collected)
@@ -578,8 +576,6 @@ local function snapshot()
         SHOW_PICTURE = CONFIG.SHOW_PICTURE,
         SHOW_ISLAND = CONFIG.SHOW_ISLAND,
         SHOW_DISTANCE = CONFIG.SHOW_DISTANCE,
-        ISLAND_ESP_ENABLED = CONFIG.ISLAND_ESP_ENABLED,
-        ISLAND_ESP_MAX_DISTANCE = CONFIG.ISLAND_ESP_MAX_DISTANCE,
         AUTO_COLLECT = CONFIG.AUTO_COLLECT,
         AUTO_ONLY_GOOD = CONFIG.AUTO_ONLY_GOOD,
         AUTO_RESPECT_FILTER = CONFIG.AUTO_RESPECT_FILTER,
@@ -637,8 +633,6 @@ local function applySettings(t)
     bool("SHOW_PICTURE", function(v) CONFIG.SHOW_PICTURE = v end)
     bool("SHOW_ISLAND", function(v) CONFIG.SHOW_ISLAND = v end)
     bool("SHOW_DISTANCE", function(v) CONFIG.SHOW_DISTANCE = v end)
-    bool("ISLAND_ESP_ENABLED", function(v) CONFIG.ISLAND_ESP_ENABLED = v end)
-    num("ISLAND_ESP_MAX_DISTANCE", 1000, 30000, function(v) CONFIG.ISLAND_ESP_MAX_DISTANCE = v end)
     bool("AUTO_COLLECT", function(v) CONFIG.AUTO_COLLECT = v end)
     bool("AUTO_ONLY_GOOD", function(v) CONFIG.AUTO_ONLY_GOOD = v end)
     bool("AUTO_RESPECT_FILTER", function(v) CONFIG.AUTO_RESPECT_FILTER = v end)
@@ -870,9 +864,6 @@ end
 --------------------------------------------------------------------------------
 local Islands = {}       -- island instance -> { name, pos }
 local islandNames = {}   -- normalized names already cached (stops duplicates)
-local IslandMarkers = {} -- island instance -> { billboard, label, adornee }
-local refreshIslandESP -- assigned after nearestIsland helpers are available
-local startIslandESP -- forward declaration: startIslands may invoke it after caching
 
 local function isWantedIsland(n)
     for _, w in ipairs(ISLAND_WORDS) do
@@ -915,7 +906,6 @@ local function addLocationPart(part)
     if isWantedIsland(n) or not isNoiseIsland(n) then
         Islands[part] = { name = part.Name, pos = part.Position }
         islandNames[n] = true
-        if refreshIslandESP then refreshIslandESP() end
     end
 end
 
@@ -933,7 +923,6 @@ local function addMapModel(m)
         local pos = modelCenter(m)
         if running and pos and m.Parent then
             Islands[m] = { name = ISLAND_DISPLAY[key] or m.Name, pos = pos }
-            if refreshIslandESP then refreshIslandESP() end
         else
             islandNames[key] = nil
         end
@@ -941,9 +930,6 @@ local function addMapModel(m)
 end
 
 local function dropIsland(inst)
-    local marker = IslandMarkers[inst]
-    IslandMarkers[inst] = nil
-    if marker and marker.billboard then pcall(function() marker.billboard:Destroy() end) end
     if Islands[inst] then
         Islands[inst] = nil
         islandNames[norm(inst.Name)] = nil
@@ -982,7 +968,6 @@ local function startIslands()
         if not running then return end
         local count = 0
         for _ in pairs(Islands) do count = count + 1 end
-        if CONFIG.ISLAND_ESP_ENABLED then startIslandESP() end
         log("Islands cached:", count)
     end)
 end
@@ -994,138 +979,6 @@ local function nearestIsland(pos)
         if d < bestD then best, bestD = i.name, d end
     end
     return best
-end
-
--- Independent Island ESP: one compact monochrome marker per cached island.
--- Location markers use their own BasePart; map-model islands use the BasePart nearest the cached centre.
-local function islandAdornee(inst, data)
-    if inst and inst:IsA("BasePart") then return inst end
-    if not (inst and inst:IsA("Model")) then return nil end
-    local best, bestD
-    local ok, descendants = pcall(function() return inst:GetDescendants() end)
-    if not ok or type(descendants) ~= "table" then return nil end
-    for _, d in ipairs(descendants) do
-        if d:IsA("BasePart") then
-            local distance = (d.Position - data.pos).Magnitude
-            if not bestD or distance < bestD then best, bestD = d, distance end
-        end
-    end
-    return best
-end
-
-local function removeIslandMarker(inst)
-    local marker = IslandMarkers[inst]
-    IslandMarkers[inst] = nil
-    if marker and marker.billboard then pcall(function() marker.billboard:Destroy() end) end
-end
-
-local function createIslandMarker(inst, data)
-    local adornee = islandAdornee(inst, data)
-    if not adornee then return nil end
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "NextHubIslandESP"
-    bb.Adornee = adornee
-    bb.AlwaysOnTop = true
-    bb.LightInfluence = 0
-    bb.Size = UDim2.fromOffset(190, 48)
-    bb.StudsOffset = Vector3.new(0, 42, 0)
-    bb.MaxDistance = math.huge
-    bb.Enabled = false
-    bb.Parent = parentGui
-
-    local card = Instance.new("Frame")
-    card.Name = "Marker"
-    card.Size = UDim2.fromScale(1, 1)
-    card.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
-    card.BackgroundTransparency = 0.12
-    card.BorderSizePixel = 0
-    card.Parent = bb
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 9)
-    corner.Parent = card
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(205, 208, 216)
-    stroke.Transparency = 0.28
-    stroke.Thickness = 1
-    stroke.Parent = card
-
-    local nameLabel = Instance.new("TextLabel")
-    nameLabel.Name = "IslandName"
-    nameLabel.BackgroundTransparency = 1
-    nameLabel.Position = UDim2.fromOffset(8, 4)
-    nameLabel.Size = UDim2.new(1, -16, 0, 21)
-    nameLabel.Font = Enum.Font.GothamBold
-    nameLabel.Text = tostring(data.name)
-    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    nameLabel.TextSize = 14
-    nameLabel.TextStrokeTransparency = 0.8
-    nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
-    nameLabel.Parent = card
-
-    local distanceLabel = Instance.new("TextLabel")
-    distanceLabel.Name = "Distance"
-    distanceLabel.BackgroundTransparency = 1
-    distanceLabel.Position = UDim2.fromOffset(8, 25)
-    distanceLabel.Size = UDim2.new(1, -16, 0, 17)
-    distanceLabel.Font = Enum.Font.GothamMedium
-    distanceLabel.Text = "-- studs"
-    distanceLabel.TextColor3 = Color3.fromRGB(190, 193, 201)
-    distanceLabel.TextSize = 11
-    distanceLabel.Parent = card
-
-    return { billboard = bb, label = distanceLabel, adornee = adornee, name = nameLabel }
-end
-
-local function updateIslandMarkers()
-    local hrp = getHRP()
-    if not CONFIG.ISLAND_ESP_ENABLED or not hrp then
-        for inst in pairs(IslandMarkers) do
-            local marker = IslandMarkers[inst]
-            if marker and marker.billboard then marker.billboard.Enabled = false end
-        end
-        return
-    end
-
-    for inst, data in pairs(Islands) do
-        local marker = IslandMarkers[inst]
-        if marker and (not marker.adornee or not marker.adornee.Parent) then
-            removeIslandMarker(inst)
-            marker = nil
-        end
-        if not marker then
-            marker = createIslandMarker(inst, data)
-            if marker then IslandMarkers[inst] = marker end
-        end
-        if marker and marker.billboard and marker.adornee and marker.adornee.Parent then
-            local distance = (data.pos - hrp.Position).Magnitude
-            local visible = distance <= CONFIG.ISLAND_ESP_MAX_DISTANCE
-            marker.billboard.Enabled = visible
-            if visible then
-                marker.name.Text = data.name
-                marker.label.Text = formatDistance(distance)
-            end
-        end
-    end
-end
-
-refreshIslandESP = updateIslandMarkers
-
-startIslandESP = function()
-    Conns.clear("islandesp")
-    if not CONFIG.ISLAND_ESP_ENABLED or not running then
-        updateIslandMarkers()
-        return
-    end
-    updateIslandMarkers()
-    local elapsed = 0
-    Conns.add("islandesp", RunService.Heartbeat:Connect(function(dt)
-        if not running or not CONFIG.ISLAND_ESP_ENABLED then return end
-        elapsed = elapsed + dt
-        if elapsed < 0.25 then return end
-        elapsed = 0
-        local ok, err = pcall(updateIslandMarkers)
-        if not ok then warn("[NextHub] Island ESP update failed: " .. tostring(err)) end
-    end))
 end
 
 --------------------------------------------------------------------------------
@@ -2983,8 +2836,6 @@ local function unloadAll(keepJoiner)
     autoOn = false
     stopTween()
     stopESP()
-    Conns.clear("islandesp")
-    for inst in pairs(IslandMarkers) do removeIslandMarker(inst) end
     Conns.clearAll()
 
     if activeHub then
@@ -4668,12 +4519,6 @@ local STUBS = {
                 dd("Sea Event Targets", { "Terror Shark", "Piranha", "Fish Crew", "Sea Beast" }, "Terror Shark"),
                 dd("Select Owned Boat", { "My Boat" }, "My Boat")),
         } },
-    { Name = "Player",
-        Left = {
-            sec("Player Stats", "♙", sl("Select Points", 1, 100, 10), tg("Melee"), tg("Defense"), tg("Sword"), tg("Gun"),
-                tg("Demon Fruit")),
-        },
-        Right = {} },
     { Name = "Dragon Update",
         Left = {
             sec("Berry Farm", "◔", tg("Auto Collect Berries"), tg("Hop If No Berries")),
@@ -4687,18 +4532,6 @@ local STUBS = {
                 tg("Auto Find Prehistoric Island"), tg("Teleport to Prehistoric Island"), tg("Auto Complete Volcanic Event"),
                 tg("Use Skull Guitar for Volcano", "Uses Skull Guitar custom shoot to patch the volcano", true)),
         } },
-    { Name = "Dungeon",
-        Left = {
-            sec("Raid Menu", "◇",
-                dd("Raid Chip", { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Rumble", "Magma", "Buddha", "Sand", "Phoenix", "Dough" }, "Flame"),
-                tg("Auto Buy Chip"), tg("Auto Complete Raid"), tg("Instant Kill Islands 4-5"),
-                tg("Auto Unstore Below 1m Fruit", "this will ignore fruit skins"), tg("Auto Awaken"),
-                sl("Frags Cap", 0, 10000, 1000)),
-        },
-        Right = {
-            sec("Fruit Menu", "◉", ac("Open Normal Shop"), ac("Open Advanced Shop"), tg("Auto Roll Fruit"),
-                tg("Auto Store Fruit", nil, true), tg("Teleport to Fruit", nil, true), tg("Ignore Fruits")),
-        } },
     { Name = "Trials",
         Left = {
             sec("Trials", "◎", ac("Go to Race Door"),
@@ -4710,16 +4543,6 @@ local STUBS = {
         },
         Right = {
             sec("Misc Trial", "▦", tg("Auto Upgrade Gear"), tg("Auto Activate V3"), tg("Auto Activate V4"), tg("Auto Look Moon")),
-        } },
-    { Name = "Travel",
-        Left = {
-            sec("World Travel", "◎", ac("Teleport to World 1"), ac("Teleport to World 2"), ac("Teleport to World 3")),
-            sec("Island Travel", "⌖",
-                dd("Select Island", { "Tiki Outpost", "Hydra Island", "Great Tree", "Floating Turtle", "Castle on the Sea", "Haunted Castle", "Port Town" }, "Tiki Outpost"),
-                tg("Start Traveling")),
-        },
-        Right = {
-            sec("Server Travel", "▤", inp("JobID", "JobID"), ac("Copy Current Job ID")),
         } },
     { Name = "Tiktok Shop",
         Left = {
@@ -4747,20 +4570,10 @@ local STUBS = {
             sec("Players Clients", "▤", tg("Remove Observation Effect"), sl("Walk Speed", 16, 300, 50), sl("Jump Power", 50, 300, 50),
                 tg("X-ray Vision"), tg("Infinite Zoom"), tg("White Screen")),
         } },
-    { Name = "Webhook",
-        Left = {
-            sec("General Webhook", "↗", inp("Main Webhook Url", "Main Webhook Url"), tg("Enable Send Webhook"), ac("Send Test Webhook")),
-            sec("World & Fruit Events", "◎", tg("Send Webhook Prehistoric")),
-        },
-        Right = {
-            sec("Data Log & Farm Tracker", "▤", tg("Enable Data Log Webhook"),
-                inp("DataLog Webhook URL (Optional)", "DataLog Webhook URL (Optional)"),
-                sl("Data Log Interval (Minutes)", 1, 60, 5), tg("Send on Level Up"), tg("Include Inventory in Data Log", nil, true)),
-        } },
 }
 
 function Hub:_buildStub(spec)
-    local tab = self:AddTab(spec.Name)
+    local tab = self.TabByName[spec.Name] or self:AddTab(spec.Name)
     for _, side in ipairs({ "Left", "Right" }) do
         for _, s in ipairs(spec[side] or {}) do
             local section = tab:Section(side, s.Title, s.Icon)
@@ -4786,8 +4599,8 @@ end
 --------------------------------------------------------------------------------
 -- Hooks for your own content
 --------------------------------------------------------------------------------
-function Hub:GetESPTab() return self.TabByName["ESP"] end
-function Hub:GetTeleportTab() return self.TabByName["Teleport"] end
+function Hub:GetESPTab() return self.TabByName["Dungeon"] end
+function Hub:GetTeleportTab() return self.TabByName["Travel"] end
 function Hub:GetSettingsTab() return self.TabByName["Settings"] end
 
 function Hub:_mount(tab, builder)
@@ -4801,10 +4614,12 @@ function Hub:SetSettingsContent(builder) self:_mount(self:GetSettingsTab(), buil
 
 -- The shell opens first. Home and the stub tabs are filled in behind it, one piece per frame.
 function Hub:_buildDashboard()
+    -- Create the complete visible navigation synchronously so tab order never
+    -- depends on the asynchronous dashboard/content build finishing in time.
     self:AddTab("Home", { Custom = true })
-    self:AddTab("ESP")           -- fruit ESP controls
-    self:AddTab("Collect", { Icon = "⊙" }) -- original tween / auto-collect controls
-    self:AddTab("Teleport")      -- original Next Joiner controls
+    local orderedTabs = { "Farm", "Sub Farm", "Sea Event", "Player", "Dragon Update",
+        "Dungeon", "Trials", "Travel", "Tiktok Shop", "Misc" }
+    for _, name in ipairs(orderedTabs) do self:AddTab(name) end
     self:AddTab("Settings", { Hidden = true })
     self:SelectTab("Home")
     if self._homeBuildStarted then return end
@@ -4889,7 +4704,7 @@ local function buildHub()
     end
 
     ------------------------------------------------------------------------
-    -- ESP TAB: original fruit detection and label settings
+    -- DUNGEON TAB: original fruit detection and label settings
     ------------------------------------------------------------------------
     hub:SetESPContent(function(tab)
         local espSection = tab:Section("Left", "Fruit ESP", "◉")
@@ -4925,33 +4740,11 @@ local function buildHub()
         })
         espSection:Toggle({
             Label = "Distance",
-            Desc = "Show distance from your character on fruit labels",
+            Desc = "Show distance from your character",
             Default = CONFIG.SHOW_DISTANCE,
             Callback = function(on)
                 CONFIG.SHOW_DISTANCE = on
                 reapplyAll()
-                saveUISettings()
-            end,
-        })
-
-        local islandSection = tab:Section("Right", "Island ESP", "⌖")
-        islandSection:Toggle({
-            Label = "Island markers",
-            Desc = "Show each island name and live distance in the world",
-            Default = CONFIG.ISLAND_ESP_ENABLED,
-            Callback = function(on)
-                CONFIG.ISLAND_ESP_ENABLED = on
-                startIslandESP()
-                saveUISettings()
-            end,
-        })
-        islandSection:Slider({
-            Label = "Island render distance",
-            Min = 1000, Max = 30000, Step = 1000,
-            Default = CONFIG.ISLAND_ESP_MAX_DISTANCE,
-            Callback = function(value)
-                CONFIG.ISLAND_ESP_MAX_DISTANCE = value
-                updateIslandMarkers()
                 saveUISettings()
             end,
         })
@@ -5001,9 +4794,9 @@ local function buildHub()
     end)
 
     ------------------------------------------------------------------------
-    -- COLLECT TAB: preserve the original tween and Auto Collect functions
+    -- DUNGEON TAB: preserve the original tween and Auto Collect functions
     ------------------------------------------------------------------------
-    local collectTab = hub.TabByName["Collect"]
+    local collectTab = hub.TabByName["Dungeon"]
     if collectTab then
         local actions = collectTab:Section("Left", "Collection Actions", "⊙")
         local tweenAction = actions:Action({
@@ -5060,7 +4853,7 @@ local function buildHub()
         })
         autoSection:Toggle({
             Label = "Follow rarity filter",
-            Desc = "Skip categories hidden in the ESP tab",
+            Desc = "Skip categories hidden in the Dungeon tab",
             Default = CONFIG.AUTO_RESPECT_FILTER,
             Callback = function(on)
                 CONFIG.AUTO_RESPECT_FILTER = on
@@ -5090,7 +4883,7 @@ local function buildHub()
     end
 
     ------------------------------------------------------------------------
-    -- TELEPORT TAB: original Next Joiner / server browser controls
+    -- TRAVEL TAB: original Next Joiner / server browser controls
     ------------------------------------------------------------------------
     hub:SetTeleportContent(function(tab)
         local overview = tab:Section("Left", "Next Joiner", "⇄")
@@ -5504,8 +5297,6 @@ task.spawn(function()
     if not running then return end
     startIslands()                       -- cache the islands, then follow them with events
     if not running then return end
-    if CONFIG.ISLAND_ESP_ENABLED then startIslandESP() end
-    if not running then return end
     if CONFIG.ESP_ENABLED then startESP() end   -- scan existing fruits once, then follow ChildAdded/Removed
     if not running then return end
     Joiner.attach()
@@ -5515,4 +5306,4 @@ task.spawn(function()
     if running then log("Ready. Fruits are detected as they appear.") end
 end)
 
-print("[NextHub] Loaded V4 - Dark White + Island ESP")
+print("[NextHub] Loaded V3 - Monochrome Premium UI")

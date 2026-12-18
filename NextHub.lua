@@ -83,6 +83,8 @@ local CONFIG = {
     SHOW_DISTANCE = true,        -- distance on the fruit label
     ISLAND_ESP_ENABLED = false,  -- independent world markers for island names and distance
     ISLAND_ESP_MAX_DISTANCE = 12000, -- studs; island markers beyond this range are hidden
+    ISLAND_SHOW_NAME = true,     -- show island names on island markers
+    ISLAND_SHOW_DISTANCE = true, -- show distance on island markers
     SHOW_PANEL = true,           -- the hub window
 
     -- Rarity filter: which categories are shown (and, if AUTO_RESPECT_FILTER, auto-collected)
@@ -1099,7 +1101,9 @@ local function updateIslandMarkers()
         if marker and marker.billboard and marker.adornee and marker.adornee.Parent then
             local distance = (data.pos - hrp.Position).Magnitude
             local visible = distance <= CONFIG.ISLAND_ESP_MAX_DISTANCE
-            marker.billboard.Enabled = visible
+            marker.billboard.Enabled = visible and (CONFIG.ISLAND_SHOW_NAME or CONFIG.ISLAND_SHOW_DISTANCE)
+            marker.name.Visible = CONFIG.ISLAND_SHOW_NAME
+            marker.label.Visible = CONFIG.ISLAND_SHOW_DISTANCE
             if visible then
                 marker.name.Text = data.name
                 marker.label.Text = formatDistance(distance)
@@ -3914,6 +3918,43 @@ function Section:Toggle(o)
     return api
 end
 
+-- Expandable{Label, Desc, Default, Callback(on)} -> nested compact Section API.
+-- The feature row remains a normal toggle; its child panel opens only while enabled.
+function Section:Expandable(o)
+    local panel
+    local toggleApi = self:Toggle({
+        Label = o.Label,
+        Desc = o.Desc,
+        Default = o.Default,
+        Callback = function(on)
+            if panel then panel.Visible = on end
+            safe(o.Callback, on)
+        end,
+    })
+    panel = new("Frame", {
+        Name = "Expandable_" .. tostring(o.Label):gsub("%W", ""),
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = THEME.Card,
+        BackgroundTransparency = 0.28,
+        BorderSizePixel = 0,
+        Visible = o.Default == true,
+        LayoutOrder = self:_next(),
+    }, self.Body)
+    corner(panel, 10)
+    stroke(panel, THEME.CardStroke, 1, 0.72)
+    new("UIPadding", {
+        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+    }, panel)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, panel)
+    local nested = setmetatable({ Hub = self.Hub, Tab = self.Tab, Body = panel, Counter = 0 }, Section)
+    nested.ToggleApi = toggleApi
+    return nested
+end
+
 -- Action{ Label, Desc, Callback }  (a row with a chevron)
 function Section:Action(o)
     local row, title, descLabel = self:_row(o.Label, o.Desc, { RightW = 36, Button = true })
@@ -4854,13 +4895,14 @@ local function buildHub()
     end
 
     ------------------------------------------------------------------------
-    -- PLAYER TAB: fruit ESP and independent Island ESP controls
+    -- PLAYER TAB: compact expandable ESP rows (one feature per row)
     ------------------------------------------------------------------------
     hub:SetESPContent(function(tab)
-        local espSection = tab:Section("Left", "Fruit ESP", "◉")
-        espSection:Toggle({
+        local espMenu = tab:Section("Left", "ESP Menu", "◉")
+
+        local fruit = espMenu:Expandable({
             Label = "Fruit ESP",
-            Desc = "Show live labels over spawned and dropped fruits",
+            Desc = "Show labels over spawned and dropped fruits",
             Default = CONFIG.ESP_ENABLED,
             Callback = function(on)
                 CONFIG.ESP_ENABLED = on
@@ -4868,60 +4910,30 @@ local function buildHub()
                 saveUISettings()
             end,
         })
-        espSection:Toggle({
-            Label = "Fruit pictures",
-            Desc = "Display the matching fruit image on its label",
+        fruit:Toggle({
+            Label = "Fruit pictures", Desc = "Display the matching fruit image",
             Default = CONFIG.SHOW_PICTURE,
-            Callback = function(on)
-                CONFIG.SHOW_PICTURE = on
-                reapplyAll()
-                saveUISettings()
-            end,
+            Callback = function(on) CONFIG.SHOW_PICTURE = on; reapplyAll(); saveUISettings() end,
         })
-        espSection:Toggle({
-            Label = "Island name",
-            Desc = "Show the nearest island name",
+        fruit:Toggle({
+            Label = "Island name", Desc = "Show the nearest island on fruit labels",
             Default = CONFIG.SHOW_ISLAND,
-            Callback = function(on)
-                CONFIG.SHOW_ISLAND = on
-                reapplyAll()
-                saveUISettings()
-            end,
+            Callback = function(on) CONFIG.SHOW_ISLAND = on; reapplyAll(); saveUISettings() end,
         })
-        espSection:Toggle({
-            Label = "Distance",
-            Desc = "Show distance from your character on fruit labels",
+        fruit:Toggle({
+            Label = "Distance", Desc = "Show distance on fruit labels",
             Default = CONFIG.SHOW_DISTANCE,
-            Callback = function(on)
-                CONFIG.SHOW_DISTANCE = on
-                reapplyAll()
-                saveUISettings()
-            end,
+            Callback = function(on) CONFIG.SHOW_DISTANCE = on; reapplyAll(); saveUISettings() end,
         })
-
-        local islandSection = tab:Section("Right", "Island ESP", "⌖")
-        islandSection:Toggle({
-            Label = "Island markers",
-            Desc = "Show island names and live distance markers in the world",
-            Default = CONFIG.ISLAND_ESP_ENABLED,
-            Callback = function(on)
-                CONFIG.ISLAND_ESP_ENABLED = on
-                startIslandESP()
-                saveUISettings()
-            end,
+        fruit:Slider({
+            Label = "Maximum render distance", Min = 500, Max = 20000, Step = 500,
+            Default = CONFIG.MAX_RENDER_DISTANCE,
+            Callback = function(value) CONFIG.MAX_RENDER_DISTANCE = value; refreshAll(); saveUISettings() end,
         })
-        islandSection:Slider({
-            Label = "Island render distance",
-            Min = 1000, Max = 30000, Step = 1000,
-            Default = CONFIG.ISLAND_ESP_MAX_DISTANCE,
-            Callback = function(value)
-                CONFIG.ISLAND_ESP_MAX_DISTANCE = value
-                updateIslandMarkers()
-                saveUISettings()
-            end,
+        fruit:Dropdown({
+            Label = "Distance unit", Options = { "studs", "meters" }, Default = CONFIG.DISTANCE_UNIT,
+            Callback = function(value) CONFIG.DISTANCE_UNIT = value; reapplyAll(); saveUISettings() end,
         })
-
-        local rarity = tab:Section("Right", "Rarity Filter", "◈")
         local tiers = {
             { "Mythical", "Show Mythical fruits" },
             { "Legendary", "Show Legendary fruits" },
@@ -4930,38 +4942,36 @@ local function buildHub()
         }
         for _, item in ipairs(tiers) do
             local tier = item[1]
-            rarity:Toggle({
-                Label = tier,
-                Desc = item[2],
-                Default = CONFIG.SHOW_TIERS[tier] ~= false,
-                Callback = function(on)
-                    CONFIG.SHOW_TIERS[tier] = on
-                    refreshAll()
-                    saveUISettings()
-                end,
+            fruit:Toggle({
+                Label = tier, Desc = item[2], Default = CONFIG.SHOW_TIERS[tier] ~= false,
+                Callback = function(on) CONFIG.SHOW_TIERS[tier] = on; refreshAll(); saveUISettings() end,
             })
         end
 
-        local display = tab:Section("Left", "Display Options", "⚙")
-        display:Slider({
-            Label = "Maximum render distance",
-            Min = 500, Max = 20000, Step = 500,
-            Default = CONFIG.MAX_RENDER_DISTANCE,
-            Callback = function(value)
-                CONFIG.MAX_RENDER_DISTANCE = value
-                refreshAll()
+        local island = espMenu:Expandable({
+            Label = "Island ESP",
+            Desc = "Show island names and live distance markers",
+            Default = CONFIG.ISLAND_ESP_ENABLED,
+            Callback = function(on)
+                CONFIG.ISLAND_ESP_ENABLED = on
+                startIslandESP()
                 saveUISettings()
             end,
         })
-        display:Dropdown({
-            Label = "Distance unit",
-            Options = { "studs", "meters" },
-            Default = CONFIG.DISTANCE_UNIT,
-            Callback = function(value)
-                CONFIG.DISTANCE_UNIT = value
-                reapplyAll()
-                saveUISettings()
-            end,
+        island:Toggle({
+            Label = "Show island names", Desc = "Display the island name above each marker",
+            Default = CONFIG.ISLAND_SHOW_NAME,
+            Callback = function(on) CONFIG.ISLAND_SHOW_NAME = on; updateIslandMarkers(); saveUISettings() end,
+        })
+        island:Toggle({
+            Label = "Show distance", Desc = "Display distance from your character",
+            Default = CONFIG.ISLAND_SHOW_DISTANCE,
+            Callback = function(on) CONFIG.ISLAND_SHOW_DISTANCE = on; updateIslandMarkers(); saveUISettings() end,
+        })
+        island:Slider({
+            Label = "Render distance", Min = 1000, Max = 30000, Step = 1000,
+            Default = CONFIG.ISLAND_ESP_MAX_DISTANCE,
+            Callback = function(value) CONFIG.ISLAND_ESP_MAX_DISTANCE = value; updateIslandMarkers(); saveUISettings() end,
         })
     end)
 

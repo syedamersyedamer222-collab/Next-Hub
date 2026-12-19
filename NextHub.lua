@@ -1204,14 +1204,22 @@ local BerryDatabase = {
 local BerryMarkers = setmetatable({}, { __mode = "k" })
 local berryGeneration = 0
 local function berryModelFor(part)
+    -- Map berries are nested below Workspace.Map...Berries and may have
+    -- an intermediate chunk/number folder between the Berries folder and
+    -- the berry Model. Do not require the Model's immediate parent to be
+    -- named "Berries".
     local node = part.Parent
+    local nearestBerryModel = nil
     while node and node ~= workspace do
-        if node:IsA("Model") and node:FindFirstChildWhichIsA("ProximityPrompt", true) then
-            local parent = node.Parent
-            if parent and parent.Name == "Berries" then return node end
+        if not nearestBerryModel and node:IsA("Model") and node:FindFirstChildWhichIsA("ProximityPrompt", true) then
+            nearestBerryModel = node
+        end
+        if node.Name == "Berries" then
+            return nearestBerryModel
         end
         node = node.Parent
     end
+    return nil
 end
 local function removeBerryMarker(model)
     local data = BerryMarkers[model]
